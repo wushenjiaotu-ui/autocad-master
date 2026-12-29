@@ -113,16 +113,39 @@ python build_calc_excerpt_v3.py
 
 ---
 
-## 作为 AI Agent Skill 使用
+## 作为 AI Agent Skill 使用（兼容 DeepSeek / DSH）
 
-将仓库目录放入支持 `SKILL.md` 的 Agent Skills 目录（如 Antigravity / Claude Code / Codex 的 `skills/autocad-master/`）即可自动触发。
+本仓库遵循通用 `SKILL.md` 规范，**特别面向 DeepSeek / DeepSeek Harness (DSH)** 等编程与工程 Agent 场景适配，同时兼容 Google Antigravity、Claude Code、Codex 等支持 `SKILL.md` 的工具：
+
+- **DeepSeek Harness (DSH)**：将本仓库放入 `~/.dsh/skills/autocad-master/`（自动识别 `SKILL.md`，重启或刷新技能中心即可调用）。
+- **其他 Agent**：放入对应的 `skills/autocad-master/` 目录即可触发。
 
 ---
 
-## 致谢与工程合规说明
+## 致谢与开源项目引用（Respecting Open Source）
 
-- `scripts/section_properties/` 源自 [`ulmewix/Steel_Section_Database`](https://github.com/ulmewix/Steel_Section_Database)（MIT License），保留原始许可证文件 [`LICENSE.Steel_Section_Database`](scripts/section_properties/LICENSE.Steel_Section_Database)。
-- `data/gb50017_buckling.json` 中的 GB 50017-2017 附录 D 三源核实稳定系数数据参考自 [`yuluo554/steel-design-checker`](https://github.com/yuluo554/steel-design-checker)（MIT License）。详见 [`references/gb50017-checker.md`](references/gb50017-checker.md)。
+本工具链站在众多优秀开源项目的肩膀上构建，特此完整列明引用来源与许可证：
+
+### 1. 直接引用源码或核实数据的开源项目
+
+| 项目 | 许可证 | 引用内容 |
+| :--- | :--- | :--- |
+| [`ulmewix/Steel_Section_Database`](https://github.com/ulmewix/Steel_Section_Database) | MIT | `scripts/section_properties/` 复用了其纯 Python 闭式圆弧/直线截面属性积分核心，已完整保留原始许可证文件 [`LICENSE.Steel_Section_Database`](scripts/section_properties/LICENSE.Steel_Section_Database)。 |
+| [`yuluo554/steel-design-checker`](https://github.com/yuluo554/steel-design-checker) | MIT | `data/gb50017_buckling.json` 提取了其三源核实的 GB 50017-2017 附录 D 轴心受压稳定系数表（953 格）与表 D.0.5 拟合公式系数，并参考了其设计说明核查规则思路（详见 [`references/gb50017-checker.md`](references/gb50017-checker.md)）。 |
+
+### 2. 运行依赖的核心开源库
+
+| 项目 | 许可证 | 在本工具链中的作用 |
+| :--- | :--- | :--- |
+| [`mozman/ezdxf`](https://github.com/mozman/ezdxf) | MIT | DXF 建模、图层、标注与实体审计核心引擎 |
+| [`shapely/shapely`](https://github.com/shapely/shapely) | BSD-3-Clause | 节点板包容净距碰撞校验与 `STRtree` 空间避线/压线检测 |
+| [`anastruct/anaStruct`](https://github.com/anastruct/anaStruct) | LGPL-3.0-or-later | 2D 结构有限元内力与线性叠加交叉校验 |
+| [`robbievanleeuwen/concrete-properties`](https://github.com/robbievanleeuwen/concrete-properties) | MIT | （可选）钢筋混凝土截面极限弯矩与开裂刚度复核 |
+| [`pymupdf/PyMuPDF`](https://github.com/pymupdf/PyMuPDF) | AGPL-3.0 / 商业 | AutoCAD 打印矢量 PDF 转高清预览 PNG（视觉目检） |
+| [`python-openxml/python-docx`](https://github.com/python-openxml/python-docx) | MIT | 工程计算书 Word 文档生成与表格/插图排版 |
+| [`roniemartinez/latex2mathml`](https://github.com/roniemartinez/latex2mathml) | MIT | LaTeX 公式转 MathML，配合 Office `MML2OMML.XSL` 生成可编辑原生 Word OMML 公式 |
+| `numpy` / `scipy` / `matplotlib` / `pillow` / `fonttools` / `lxml` | BSD / MIT 等 | 数值计算、渲染绘图、CJK 字体元数据解析与 XML 处理 |
+
 - **重要免责声明**：本工具包用于工程学习、课程设计与辅助制图校验。上游型钢数据与规范条文涉及多版本差异，正式施工图与签审计算书**必须**由注册工程师对照现行有效国家标准全文及官方型钢表人工复核。
 
 ## License
@@ -147,5 +170,5 @@ python build_calc_excerpt_v3.py
 
 Quick start: `pip install -r requirements.txt`, then run `python examples/truss-showcase/calc_truss_spec_v3.py`, `draw_truss_a3_v3.py`, and `build_calc_excerpt_v3.py`.
 
-Third-party attributions: `scripts/section_properties/` (`ulmewix/Steel_Section_Database`, MIT) and `data/gb50017_buckling.json` (`yuluo554/steel-design-checker`, MIT). Intended for learning, coursework, and drafting verification assistance — always verify final deliverables against official national standards and qualified engineering review.
+Third-party attributions: `scripts/section_properties/` ([`ulmewix/Steel_Section_Database`](https://github.com/ulmewix/Steel_Section_Database), MIT) and `data/gb50017_buckling.json` ([`yuluo554/steel-design-checker`](https://github.com/yuluo554/steel-design-checker), MIT), plus open-source dependencies `ezdxf` (MIT), `shapely` (BSD-3-Clause), `anaStruct` (LGPL-3.0+), `concreteproperties` (MIT, optional), `PyMuPDF` (AGPL-3.0/Commercial), `python-docx` (MIT), and `latex2mathml` (MIT). Designed for **DeepSeek / DeepSeek Harness (DSH)** and other `SKILL.md`-compatible AI agents. Always verify final deliverables against official national standards and qualified engineering review.
 

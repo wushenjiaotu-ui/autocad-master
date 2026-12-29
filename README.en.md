@@ -45,10 +45,19 @@ python draw_truss_a3_v3.py
 python build_calc_excerpt_v3.py
 ```
 
-## Attributions & Disclaimer
+## Using as an AI Agent Skill (DeepSeek / DSH Compatible)
 
-- `scripts/section_properties/` is vendored from [`ulmewix/Steel_Section_Database`](https://github.com/ulmewix/Steel_Section_Database) (MIT License).
-- GB 50017-2017 Appendix D buckling data in `data/gb50017_buckling.json` is extracted from [`yuluo554/steel-design-checker`](https://github.com/yuluo554/steel-design-checker) (MIT License).
+Designed to work with **DeepSeek / DeepSeek Harness (DSH)** (`~/.dsh/skills/autocad-master/`) as well as Google Antigravity, Claude Code, and Codex (any `SKILL.md`-compatible agent).
+
+## Attributions & Open-Source References
+
+### Directly Referenced Code / Data
+- [`ulmewix/Steel_Section_Database`](https://github.com/ulmewix/Steel_Section_Database) (MIT License) — closed-form line/arc section-property integrator vendored in `scripts/section_properties/` (`LICENSE.Steel_Section_Database` preserved).
+- [`yuluo554/steel-design-checker`](https://github.com/yuluo554/steel-design-checker) (MIT License) — triple-source verified GB 50017-2017 Appendix D buckling tables (`data/gb50017_buckling.json`) and design-note audit rules.
+
+### Core Open-Source Dependencies
+- [`mozman/ezdxf`](https://github.com/mozman/ezdxf) (MIT) · [`shapely/shapely`](https://github.com/shapely/shapely) (BSD-3-Clause) · [`anastruct/anaStruct`](https://github.com/anastruct/anaStruct) (LGPL-3.0-or-later) · [`robbievanleeuwen/concrete-properties`](https://github.com/robbievanleeuwen/concrete-properties) (MIT, optional) · [`pymupdf/PyMuPDF`](https://github.com/pymupdf/PyMuPDF) (AGPL-3.0 / Commercial) · [`python-openxml/python-docx`](https://github.com/python-openxml/python-docx) (MIT) · [`roniemartinez/latex2mathml`](https://github.com/roniemartinez/latex2mathml) (MIT).
+
 - **Disclaimer**: Intended for learning, coursework, and drafting verification assistance. Always verify final construction drawings and calculations against official national standards and qualified engineering review.
 
 ## License
