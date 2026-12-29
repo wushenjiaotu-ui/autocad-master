@@ -194,3 +194,23 @@ namespace CourseDesign
    - 来源：`https://github.com/architecture-building-systems/revitpythonshell`（需查找针对 Revit 2016 的历史 Release/Tag）。
    - 装好后可通过内置控制台直接加载并运行 `.py` 脚本。
 3. **再次提醒**：不要给 Revit 2016 安装新版 `pyRevit (v4.7+/v5.x)` 或 `revit-mcp`，会因为 `.NET Framework 4.5.2` 与 API 不兼容直接加载失败。
+
+---
+
+## 四、Revit 2016 实战踩坑速查（真实项目实测）
+
+1. **`RoomTagType` 不能直接传入 `FilteredElementCollector.OfClass()`**
+   - 直接写 `.OfClass(typeof(RoomTagType))` 会抛出 `ArgumentException`。
+   - **正确写法**：先用 `.OfCategory(BuiltInCategory.OST_RoomTags).OfClass(typeof(FamilySymbol))` 收集，再 `.Cast<RoomTagType>()`（或按类型过滤转换）。
+2. **`IFailuresPreprocessor` 签名（防止 `CS0266` / `CS1502` / `CS1503`）**
+   - `failuresAccessor.GetFailureMessages()` 返回的是 **`IList<FailureMessageAccessor>`**（不是 `IList<FailureMessage>`），调用 `failuresAccessor.DeleteWarning(w)` 自动清除可忽略警告（如门窗洞口与连接墙冲突提示），避免弹窗阻塞无人值守执行。
+3. **视图比例参数在 Revit 2016 为只读**
+   - `plan.get_Parameter(BuiltInParameter.VIEW_SCALE).Set(50)` 会报只读错误。
+   - **正确写法**：直接赋值 **`plan.Scale = 50;`**。
+4. **窗台高度参数枚举名（防止 `CS0117`）**
+   - 正确枚举是 **`BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM`**，而非 `INSTANCE_SILL_HEIGHT`。
+5. **事务边界与 `ExportImage` 输出文件名**
+   - 所有创建元素、`doc.Regenerate()` 操作必须放在 `Transaction.Start()` 与 `Commit()` 之间。
+   - Revit 2016 `ExportImage` 会自动拼接视图类型前缀（如 ` - 楼层平面 - 一层平面图.png`），脚本定位导出 PNG 时应按时间/最新文件轮询重命名，不要硬编码 `view.Name + ".png"`。
+6. **`.addin` 按钮中文名乱码防护**
+   - 部分中文版 Revit 2016 读取无 BOM 的 UTF-8 `.addin` 文件时会按 GBK 解码导致外部工具菜单乱码；`revit2016_bridge.py` 现已改用 `utf-8-sig`（UTF-8 BOM）写出，并建议优先使用简洁的 ASCII `--name` 以获最佳兼容性。

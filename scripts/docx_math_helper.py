@@ -225,6 +225,28 @@ def add_caption(doc: Document, text: str, *, is_table: bool = False) -> object:
     set_run_fonts(r, cn_font="宋体", en_font="Times New Roman", size_pt=10.5)
     return p
 
+
+def add_figure(
+    doc: Document,
+    image_path: str | Path,
+    *,
+    width_cm: float = 14.0,
+    caption: Optional[str] = None,
+) -> object:
+    """Insert a centered figure with single line spacing so Normal's fixed 22 pt spacing never clips it."""
+    p = doc.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p.paragraph_format.line_spacing = 1.0
+    p.paragraph_format.first_line_indent = Cm(0)
+    p.paragraph_format.space_before = Pt(4)
+    p.paragraph_format.space_after = Pt(2 if caption else 6)
+    if caption:
+        p.paragraph_format.keep_with_next = True
+    p.add_run().add_picture(str(image_path), width=Cm(width_cm))
+    if caption:
+        add_caption(doc, caption, is_table=False)
+    return p
+
 # Backward-compatibility aliases for v3.0 examples & callers
 init_usc_doc = init_calc_doc
 add_usc_heading = add_calc_heading

@@ -19,8 +19,8 @@ description: 高精度、高确定性的 AutoCAD 2018+/DXF 国标工程制图、
   - `scripts/revit2016_bridge.py` + `examples/revit2016_smoke_cmd.cs`（Revit 2016 离线 C# 5 编译校验 `compile-verify`、烟雾测试 `smoke-test` 与外部工具一键挂载 `install-addin` / `uninstall-addin`）
   - `scripts/gb50017_helper.py` + `data/gb50017_buckling.json`（GB 50017-2017 附录 D 稳定系数 953 格三源核实表 + 表 D.0.5 公式交叉校验 + 钢结构设计说明 7 项核查）
   - `scripts/gb50010_helper.py`（GB 50010-2010(2015) 单筋矩形截面梁正截面受弯与斜截面受剪确定性验算、配筋推荐与输入边界保护）
-  - `scripts/steel_section_helper.py` + `scripts/section_properties/`（MIT 闭式圆弧/直线积分截面引擎 + 国标 GB/T 706-2016 常用角钢/双角钢精确计算）
-  - `scripts/docx_math_helper.py`（LaTeX → 原生可编辑 Word OMML 公式 + `mathml2omml` 无 Office/WPS 回退 + 通用工程计算书排版）
+  - `scripts/steel_section_helper.py` + `scripts/section_properties/`（MIT 闭式圆弧/直线积分截面引擎 + 国标 GB/T 706-2016 常用角钢/双角钢精确计算；调用签名：`single = lookup_gbt706_angle("L75x6"); make_double_angle(single, gusset_gap_mm=10.0, arrangement="auto")`）
+  - `scripts/docx_math_helper.py`（LaTeX → 原生可编辑 Word OMML 公式 + `mathml2omml` 无 Office/WPS 回退 + `add_figure()` 单倍行距防裁图 + 通用工程计算书排版）
 - **规范速查**：
   - 机械制图：`references/gb-standards.md`
   - 建筑/结构/市政制图、多比例 A3/A2、钢屋架/混凝土课设 DRC 契约：`references/gb-structural-standards.md`
@@ -47,8 +47,10 @@ description: 高精度、高确定性的 AutoCAD 2018+/DXF 国标工程制图、
    - 跑 `cad_bridge.py render --in <a.dxf> --out <a_preview.png> --dpi 220`（多视口 A3 布局加 `--layout <name>`）。
    - **必须**用 `read_file` 亲眼查看渲染出的 PNG，发现任何重叠、压字、越界或比例异常立即回炉重跑！
 6. **同源计算书与干净交付**
-   - 若含计算书，调用 `scripts/docx_math_helper.py` 输出原生 OMML 公式 `.docx`，与材料表/图纸编号逐项核对。
-   - 交付 `.dwg` + `.dxf` + 高清 `.png` + 生成脚本/JSON + 计算书（如有），简明列出关键校验指标。
+   - **优先复用内置助手**（禁止无故跳过重手算）：混凝土梁用 `gb50010_helper.py`、钢结构压杆稳定用 `gb50017_helper.py`、密集图面标注避线用 `cad_layout_helper.py`。
+   - 调用 `scripts/docx_math_helper.py` 输出原生 OMML 公式 `.docx`；**插入图片务必使用 `add_figure()`（单倍行距 `line_spacing = 1.0`）**，防止被 `Normal` 样式的固定 `22 pt` 行距裁切成横条。
+   - **字体避坑**：`matplotlib` 使用 `SimSun` 时不要用 Unicode 负号 `−`（U+2212，会变方框），改用 ASCII `-`；宋体正文中的跨度下标尽量使用 `l₀₁` / `l₀₂` / `l₀`，避免混看成 `101`/`10`。
+   - 交付 `.dwg` + `.dxf` + 高清 `.png` + 生成脚本/JSON + 计算书（如有），简明列出关键校验指标与未验证项。
 
 ## CLI 速查
 

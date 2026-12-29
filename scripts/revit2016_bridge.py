@@ -326,7 +326,19 @@ def cmd_install_addin(
 </RevitAddIns>
 """
     manifest_path = addins_dir / f"{ADDIN_PREFIX}.addin"
-    manifest_path.write_text(manifest_xml, encoding="utf-8")
+    # Use UTF-8 with BOM (utf-8-sig) so Revit 2016 on Chinese Windows does not misread UTF-8 as GBK.
+    manifest_path.write_text(manifest_xml, encoding="utf-8-sig")
+
+    warnings: list[str] = []
+    if rdir is not None and re.search(r"20\d\d", rdir.name) and str(year) not in rdir.name:
+        warnings.append(
+            f"Detected Revit directory '{rdir}' does not contain target addin year '{year}'. Pass --year to match."
+        )
+    if any(ord(ch) > 127 for ch in str(name)):
+        warnings.append(
+            "Non-ASCII characters detected in --name; manifest was written with UTF-8 BOM (utf-8-sig), "
+            "but an ASCII --name is recommended if Revit 2016 displays garbled External Tools text."
+        )
 
     return {
         **res,
@@ -335,11 +347,7 @@ def cmd_install_addin(
         "addin_text": name,
         "full_class_name": target_class,
         "next_step": f"Open (or restart) Revit {year} -> Add-Ins -> External Tools -> '{name}' to run directly.",
-        **(
-            {"warning": f"Detected Revit directory '{rdir}' does not contain target addin year '{year}'. Pass --year to match."}
-            if (rdir is not None and re.search(r"20\d\d", rdir.name) and str(year) not in rdir.name)
-            else {}
-        ),
+        **({"warning": " | ".join(warnings)} if warnings else {}),
     }
 
 

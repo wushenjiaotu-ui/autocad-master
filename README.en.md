@@ -19,6 +19,13 @@
 - **Native AutoCAD Core Console (`accoreconsole.exe`)**: Headless DXF ↔ DWG conversion, `.scr` batch automation, and native `-PLOT` vector PDF generation with automatic zh-CN `毫米` / en-US `MM` paper-name fallback (supports `env_config.json`, `AUTOCAD_CORE_CONSOLE`, `ACCORE_PATH`, `--accore`, Registry, and drive auto-discovery).
 - **Editable Word Equations (OMML, Office & WPS)**: Converts LaTeX expressions via `MML2OMML.XSL` when Microsoft Office is installed, or falls back to pure-Python `mathml2omml` on Office-free / WPS systems.
 
+## What's New & Fixed in v3.1.1
+
+- **`docx_math_helper.py`**: Added `add_figure(doc, image_path, width_cm=14.0, caption=None)` using single line spacing (`line_spacing = 1.0`) so embedded images are not clipped by `Normal`'s fixed `22 pt` line spacing.
+- **`revit2016_bridge.py`**: Writes `.addin` manifests as UTF-8 BOM (`utf-8-sig`) to prevent mojibake in Chinese Revit 2016 and warns when `--name` contains non-ASCII characters (recommending ASCII tool names).
+- **`references/revit-2016-automation.md`**: Added Section 4 covering 6 real-world Revit 2016 pitfalls (`RoomTagType` via `FamilySymbol`/`OST_RoomTags`, `IList<FailureMessageAccessor>`, `plan.Scale = 50`, `INSTANCE_SILL_HEIGHT_PARAM`, `ExportImage` filename prefix handling, and `.addin` encoding).
+- **`SKILL.md`**: Documented the exact `make_double_angle(single, gusset_gap_mm=10.0, arrangement="auto")` signature, `add_figure()`, helper-first workflow reminders, and `SimSun` minus/subscript font tips.
+
 ## What's New & Fixed in v3.1.0
 
 ### Added
@@ -72,13 +79,13 @@ This repository is also a **zero-dependency DeepSeek Harness (DSH) Skill Bundle 
 
 ```bash
 # Install the pre-packed GitHub Release tarball
-dsh plugin add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.1.0/dsh-autocad-master-3.1.0.tgz
+dsh plugin add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.1.1/dsh-autocad-master-3.1.1.tgz
 
 # Or install directly from GitHub
 dsh plugin add github:wushenjiaotu-ui/autocad-master
 
 # For the desktop profile specifically:
-# dsh plugin --profile desktop add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.1.0/dsh-autocad-master-3.1.0.tgz
+# dsh plugin --profile desktop add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.1.1/dsh-autocad-master-3.1.1.tgz
 ```
 
 ### Option 2: Manual Skill Directory

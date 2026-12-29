@@ -40,6 +40,14 @@
 
 ---
 
+## v3.1.1 实战修复补丁
+
+基于真实 DeepSeek / DSH + AutoCAD 2018 + Revit 2016 + 混凝土课设全链路实测反馈修复：
+1. **修复 `docx_math_helper.py` 插图被裁切问题**：新增 `add_figure(doc, image_path, width_cm=14.0, caption=None)`（显式设置 `line_spacing = 1.0`），避免受 `Normal` 样式固定 `22 pt` 行距影响导致 Word 中图片只剩顶部细条。
+2. **修复 `revit2016_bridge.py` `.addin` 中文按钮名乱码风险**：manifest 改为 `utf-8-sig`（UTF-8 BOM）写出，并在检测到非 ASCII `--name` 时返回友好提示（仍推荐简洁 ASCII 按钮名以获最佳兼容性）。
+3. **补充 `references/revit-2016-automation.md` 第四章（6 条真实项目踩坑）**：`RoomTagType` 必须经 `FamilySymbol`/`OST_RoomTags` 转换、`IFailuresPreprocessor` 须用 `IList<FailureMessageAccessor>` + `DeleteWarning`、视图比例用 `plan.Scale = 50`、窗台高度枚举为 `INSTANCE_SILL_HEIGHT_PARAM`、事务与 `ExportImage` 前缀重命名规则及 `.addin` 编码说明。
+4. **完善 `SKILL.md` 实操护栏**：写明 `steel_section_helper.make_double_angle(single, gusset_gap_mm=10.0, arrangement="auto")` 准确签名、优先复用内置验算/避线助手、`add_figure()` 防裁图以及 `SimSun` 负号 `-` / 下标 `l₀₁` 字体避坑。
+
 ## v3.1.0 更新日志（新增功能与 Bug 修复）
 
 ### 新增功能
@@ -168,13 +176,13 @@ python build_calc_excerpt_v3.py
 
 ```bash
 # 从 GitHub Release 安装预打包 tarball（推荐，最快）
-dsh plugin add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.1.0/dsh-autocad-master-3.1.0.tgz
+dsh plugin add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.1.1/dsh-autocad-master-3.1.1.tgz
 
 # 或直接从 GitHub 仓库安装
 dsh plugin add github:wushenjiaotu-ui/autocad-master
 
 # 指定桌面端 profile 安装时可加 --profile desktop：
-# dsh plugin --profile desktop add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.1.0/dsh-autocad-master-3.1.0.tgz
+# dsh plugin --profile desktop add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.1.1/dsh-autocad-master-3.1.1.tgz
 ```
 
 ### 方式二：手动作为 Skill 目录安装

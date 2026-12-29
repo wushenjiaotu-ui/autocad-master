@@ -1,6 +1,6 @@
 {
   "name": "dsh-autocad-master",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "description": "Deterministic AutoCAD 2018+/DXF GB drafting, Revit 2016 offline C# 5 compile-verify & addin deployment, GB 50017 steel & GB 50010 RC verification, STRtree collision auditing, and Office/WPS-compatible editable Word OMML calculation-book skill bundle for DeepSeek Harness (dsh).",
   "type": "module",
   "main": "./lib/index.js",
