@@ -45,9 +45,26 @@ python draw_truss_a3_v3.py
 python build_calc_excerpt_v3.py
 ```
 
-## Using as an AI Agent Skill (DeepSeek / DSH Compatible)
+## Using as an AI Agent Skill / DSH Plugin
 
-Designed to work with **DeepSeek / DeepSeek Harness (DSH)** (`~/.dsh/skills/autocad-master/`) as well as Google Antigravity, Claude Code, and Codex (any `SKILL.md`-compatible agent).
+This repository is also a **zero-dependency DeepSeek Harness (DSH) Skill Bundle plugin** (`package.json` + `cordis.patch.yml` + `lib/index.js`). On load, it syncs `autocad-master` into `~/.dsh/skills/autocad-master/` automatically while skipping any unmanaged user-created folder.
+
+### Option 1: One-click DSH Plugin Install (Recommended)
+
+```bash
+# Install the pre-packed GitHub Release tarball
+dsh plugin add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.0.0/dsh-autocad-master-3.0.0.tgz
+
+# Or install directly from GitHub
+dsh plugin add github:wushenjiaotu-ui/autocad-master
+
+# For the desktop profile specifically:
+# dsh plugin --profile desktop add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.0.0/dsh-autocad-master-3.0.0.tgz
+```
+
+### Option 2: Manual Skill Directory
+
+Copy this repository into `~/.dsh/skills/autocad-master/` for **DeepSeek Harness (DSH)**, or the equivalent `skills/autocad-master/` directory for Google Antigravity, Claude Code, Codex, or any `SKILL.md`-compatible agent.
 
 ## Attributions & Open-Source References
 

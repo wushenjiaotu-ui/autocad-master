@@ -36,6 +36,11 @@
 ```text
 autocad-master/
 ├── SKILL.md                          # AI Agent Skill 入口指引
+├── package.json                      # DSH Skill Bundle 清单（零 npm 依赖）
+├── cordis.patch.yml                  # DSH / Cordis 插件挂载补丁
+├── screenshots.json                  # DSH 插件商店预览图配置
+├── lib/
+│   └── index.js                      # 自动同步至 ~/.dsh/skills/autocad-master/（保护手动目录）
 ├── data/
 │   └── gb50017_buckling.json         # GB 50017-2017 附录 D 三源核实稳定系数数据
 ├── references/
@@ -113,12 +118,27 @@ python build_calc_excerpt_v3.py
 
 ---
 
-## 作为 AI Agent Skill 使用（兼容 DeepSeek / DSH）
+## 作为 AI Agent Skill / DSH 插件使用（兼容 DeepSeek / DSH）
 
-本仓库遵循通用 `SKILL.md` 规范，**特别面向 DeepSeek / DeepSeek Harness (DSH)** 等编程与工程 Agent 场景适配，同时兼容 Google Antigravity、Claude Code、Codex 等支持 `SKILL.md` 的工具：
+本仓库同时是一个 **零依赖 DeepSeek Harness (DSH) Skill Bundle 插件**（含 `package.json` + `cordis.patch.yml` + 自动同步脚本），启动时会自动将 `autocad-master` 同步至 `~/.dsh/skills/autocad-master/`（若目标目录为手动放置且无插件托管标记，则自动跳过、不会覆盖你的本地修改）。
+
+### 方式一：DSH 一键插件安装（推荐）
+
+```bash
+# 从 GitHub Release 安装预打包 tarball（推荐，最快）
+dsh plugin add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.0.0/dsh-autocad-master-3.0.0.tgz
+
+# 或直接从 GitHub 仓库安装
+dsh plugin add github:wushenjiaotu-ui/autocad-master
+
+# 指定桌面端 profile 安装时可加 --profile desktop：
+# dsh plugin --profile desktop add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.0.0/dsh-autocad-master-3.0.0.tgz
+```
+
+### 方式二：手动作为 Skill 目录安装
 
 - **DeepSeek Harness (DSH)**：将本仓库放入 `~/.dsh/skills/autocad-master/`（自动识别 `SKILL.md`，重启或刷新技能中心即可调用）。
-- **其他 Agent**：放入对应的 `skills/autocad-master/` 目录即可触发。
+- **其他 Agent**：兼容 Google Antigravity、Claude Code、Codex 等支持 `SKILL.md` 的工具，放入对应的 `skills/autocad-master/` 目录即可触发。
 
 ---
 

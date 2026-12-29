@@ -1,0 +1,57 @@
+{
+  "name": "dsh-autocad-master",
+  "version": "3.0.0",
+  "description": "Deterministic AutoCAD / DXF GB drafting, GB 50017 structural verification, STRtree collision auditing, and editable Word OMML calculation-book skill bundle for DeepSeek Harness (dsh).",
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "data",
+    "references",
+    "scripts",
+    "docs",
+    "SKILL.md",
+    "cordis.patch.yml",
+    "screenshots.json",
+    "requirements.txt",
+    "README.md",
+    "README.en.md",
+    "LICENSE"
+  ],
+  "license": "MIT",
+  "author": "wushenjiaotu-ui",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wushenjiaotu-ui/autocad-master.git"
+  },
+  "homepage": "https://github.com/wushenjiaotu-ui/autocad-master#readme",
+  "bugs": {
+    "url": "https://github.com/wushenjiaotu-ui/autocad-master/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek",
+    "deepseek-harness",
+    "skill",
+    "autocad",
+    "dxf",
+    "ezdxf",
+    "gb50017",
+    "structural-engineering",
+    "cad"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
