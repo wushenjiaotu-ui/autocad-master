@@ -1,7 +1,7 @@
 {
   "name": "dsh-autocad-master",
-  "version": "3.0.0",
-  "description": "Deterministic AutoCAD / DXF GB drafting, GB 50017 structural verification, STRtree collision auditing, and editable Word OMML calculation-book skill bundle for DeepSeek Harness (dsh).",
+  "version": "3.1.0",
+  "description": "Deterministic AutoCAD 2018+/DXF GB drafting, Revit 2016 offline C# 5 compile-verify & addin deployment, GB 50017 steel & GB 50010 RC verification, STRtree collision auditing, and Office/WPS-compatible editable Word OMML calculation-book skill bundle for DeepSeek Harness (dsh).",
   "type": "module",
   "main": "./lib/index.js",
   "exports": {
@@ -14,6 +14,7 @@
     "data",
     "references",
     "scripts",
+    "examples/revit2016_smoke_cmd.cs",
     "docs",
     "SKILL.md",
     "cordis.patch.yml",
@@ -40,9 +41,12 @@
     "deepseek-harness",
     "skill",
     "autocad",
+    "revit",
+    "revit-2016",
     "dxf",
     "ezdxf",
     "gb50017",
+    "gb50010",
     "structural-engineering",
     "cad"
   ],

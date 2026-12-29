@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""cad_bridge.py — High-precision deterministic CAD bridge for AutoCAD 2025 + ezdxf.
+"""cad_bridge.py — High-precision deterministic CAD bridge for AutoCAD 2018+ & ezdxf.
 
 Subcommands:
   new-gb   Create a GB/T standard DXF template (mech or arch/structural layers, CJK typeface metadata, border, title block)
   inspect  Audit DXF or DWG geometry, DXF integrity, CJK style mapping, fake dimension overrides, near-miss gaps,
-           self-intersections, text collisions, and Paper Space viewport scales
-  convert  Convert DXF <-> DWG using native AutoCAD 2025 accoreconsole.exe
-  plot-pdf Plot DXF/DWG to true vector PDF via native AutoCAD 2025 -PLOT (and optional PNG via pymupdf)
+           self-intersections, text collisions, Paper Space viewport scales, and optional text-AI ASCII eye map
+  convert  Convert DXF <-> DWG using native AutoCAD accoreconsole.exe (2018~2026 auto-detected)
+  plot-pdf Plot DXF/DWG to true vector PDF via native AutoCAD -PLOT (and optional PNG via pymupdf)
   run-scr  Execute a .scr (or AutoLISP-calling) script on a DWG/DXF inside accoreconsole.exe
   render   Render Model or Paper Space layout of DXF/DWG to crisp PNG preview (CleanCJKBackend)
 """
@@ -36,25 +36,24 @@ from matplotlib.patches import PathPatch
 from shapely.geometry import LineString, box as shapely_box
 from shapely.strtree import STRtree
 
-ACCORE_CANDIDATES = [
-    Path(p) for p in [os.environ.get("AUTOCAD_CORE_CONSOLE", "")] if p
-] + [
-    Path(rf"{drv}:\Program Files\Autodesk\AutoCAD {yr}\accoreconsole.exe")
-    for drv in ("C", "D", "E")
-    for yr in ("2026", "2025", "2024", "2023", "2022")
-] + [
-    Path(rf"{drv}:\CAD{yr}\AutoCAD {yr}\accoreconsole.exe")
-    for drv in ("C", "D", "E")
-    for yr in ("2026", "2025", "2024")
-]
+KIT_ROOT = Path(__file__).resolve().parent.parent
+CONFIG_PATH = KIT_ROOT / "env_config.json"
 
-# AutoCAD DWG To PDF.pc3 ISO full-bleed paper names (zh-CN AutoCAD 2025 uses "毫米")
+# AutoCAD DWG To PDF.pc3 ISO full-bleed paper names (zh-CN uses "毫米", en-US uses "mm")
 PDF_PAPER_NAMES: dict[str, tuple[str, str]] = {
     "A4L": ("ISO full bleed A4 (297.00 x 210.00 毫米)", "L"),
     "A4P": ("ISO full bleed A4 (210.00 x 297.00 毫米)", "P"),
     "A3L": ("ISO full bleed A3 (420.00 x 297.00 毫米)", "L"),
     "A2L": ("ISO full bleed A2 (594.00 x 420.00 毫米)", "L"),
     "A1L": ("ISO full bleed A1 (841.00 x 594.00 毫米)", "L"),
+}
+
+PDF_PAPER_NAMES_EN: dict[str, tuple[str, str]] = {
+    "A4L": ("ISO full bleed A4 (297.00 x 210.00 MM)", "L"),
+    "A4P": ("ISO full bleed A4 (210.00 x 297.00 MM)", "P"),
+    "A3L": ("ISO full bleed A3 (420.00 x 297.00 MM)", "L"),
+    "A2L": ("ISO full bleed A2 (594.00 x 420.00 MM)", "L"),
+    "A1L": ("ISO full bleed A1 (841.00 x 594.00 MM)", "L"),
 }
 
 SHEETS: dict[str, tuple[float, float, float, float]] = {
@@ -106,11 +105,63 @@ VERSION_MAP = {
 }
 
 
-def _get_tmp_root() -> Path:
+def _get_temp_root() -> Path:
     raw = os.environ.get("CAD_TMP_DIR", "").strip()
-    root = Path(raw) if raw else (Path(tempfile.gettempdir()) / "autocad-master-tmp")
-    root.mkdir(parents=True, exist_ok=True)
-    return root
+    tmp_root = Path(raw) if raw else (Path(tempfile.gettempdir()) / "autocad-master-tmp")
+    tmp_root.mkdir(parents=True, exist_ok=True)
+    return tmp_root
+
+
+def _scan_registry_accore() -> list[Path]:
+    found: list[Path] = []
+    try:
+        import winreg
+    except ImportError:
+        return found
+    for hkey in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        try:
+            with winreg.OpenKey(hkey, r"SOFTWARE\Autodesk\AutoCAD") as k:
+                i = 0
+                while True:
+                    try:
+                        ver = winreg.EnumKey(k, i)
+                        i += 1
+                    except OSError:
+                        break
+                    try:
+                        with winreg.OpenKey(k, ver) as vk:
+                            for val_name in ("AcadLocation", "InstallLocation", "Location"):
+                                try:
+                                    loc, _ = winreg.QueryValueEx(vk, val_name)
+                                    cand = Path(str(loc)) / "accoreconsole.exe"
+                                    if cand.is_file():
+                                        found.append(cand)
+                                except OSError:
+                                    pass
+                            j = 0
+                            while True:
+                                try:
+                                    sub = winreg.EnumKey(vk, j)
+                                    j += 1
+                                except OSError:
+                                    break
+                                try:
+                                    with winreg.OpenKey(vk, sub) as lk:
+                                        for val_name in ("AcadLocation", "InstallLocation", "Location"):
+                                            try:
+                                                loc, _ = winreg.QueryValueEx(lk, val_name)
+                                                cand = Path(str(loc)) / "accoreconsole.exe"
+                                                if cand.is_file():
+                                                    found.append(cand)
+                                            except OSError:
+                                                pass
+                                except OSError:
+                                    pass
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    return found
 
 
 def _find_accore(explicit: str | None = None) -> Path:
@@ -119,14 +170,52 @@ def _find_accore(explicit: str | None = None) -> Path:
         if p.is_file():
             return p
         raise FileNotFoundError(f"accoreconsole.exe not found at: {p}")
-    for cand in ACCORE_CANDIDATES:
-        if cand.is_file():
-            return cand
+
+    # 1. env_config.json written by scripts/check_env.py
+    if CONFIG_PATH.is_file():
+        try:
+            cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            cfg_p = cfg.get("accoreconsole_path", "")
+            if cfg_p and Path(cfg_p).is_file():
+                return Path(cfg_p)
+        except Exception:
+            pass
+
+    # 2. AUTOCAD_CORE_CONSOLE / ACCORE_PATH environment variables
+    for var in ("AUTOCAD_CORE_CONSOLE", "ACCORE_PATH"):
+        env_p = os.environ.get(var)
+        if env_p and Path(env_p).is_file():
+            return Path(env_p)
+
+    # 3. System PATH
     found = shutil.which("accoreconsole.exe") or shutil.which("accoreconsole")
     if found:
         return Path(found)
+
+    # 4. Windows Registry (AutoCAD 2016~2026, including AutoCAD 2018 R22.0)
+    reg_hits = _scan_registry_accore()
+    if reg_hits:
+        return reg_hits[0]
+
+    # 5. Common Windows installation paths across drives C:~F:
+    years = ["2018", "2019", "2020", "2021", "2022", "2023", "2024", "2025", "2026", "2017", "2016"]
+    for drv in ("C:", "D:", "E:", "F:"):
+        if not Path(drv + "\\").exists():
+            continue
+        for y in years:
+            for rel in (
+                f"Program Files\\Autodesk\\AutoCAD {y}\\accoreconsole.exe",
+                f"Autodesk\\AutoCAD {y}\\accoreconsole.exe",
+                f"CAD{y}\\AutoCAD {y}\\accoreconsole.exe",
+                f"AutoCAD {y}\\accoreconsole.exe",
+            ):
+                cand = Path(f"{drv}\\{rel}")
+                if cand.is_file():
+                    return cand
+
     raise FileNotFoundError(
-        "AutoCAD accoreconsole.exe not found. Pass --accore PATH or set AUTOCAD_CORE_CONSOLE."
+        "AutoCAD accoreconsole.exe not found. Run `scripts/check_env.py --write-config`, "
+        "set env ACCORE_PATH, or pass `--accore <path-to-accoreconsole.exe>`."
     )
 
 
@@ -147,7 +236,7 @@ def _decode_console(data: bytes) -> str:
 
 
 def _run_accore_script(input_file: Path, script_text: str, *, accore: Path, timeout: int = 90) -> dict[str, Any]:
-    tmp_root = _get_tmp_root()
+    tmp_root = _get_temp_root()
     with tempfile.TemporaryDirectory(dir=str(tmp_root)) as td:
         scr_path = Path(td) / "job.scr"
         encoded = script_text.replace("\r\n", "\n").replace("\n", "\r\n")
@@ -157,7 +246,7 @@ def _run_accore_script(input_file: Path, script_text: str, *, accore: Path, time
             raw_bytes = encoded.encode("utf-8")
         scr_path.write_bytes(raw_bytes)
 
-        cmd = [str(accore), "/i", str(input_file), "/s", str(scr_path), "/l", "zh-CN"]
+        cmd = [str(accore), "/i", str(input_file), "/s", str(scr_path)]
         env = dict(os.environ)
         env["TEMP"] = str(tmp_root)
         env["TMP"] = str(tmp_root)
@@ -419,6 +508,7 @@ def inspect_drawing(
     near_miss_tol: float = 0.5,
     dim_override_tol: float = 0.01,
     skip_text_overlap: bool = False,
+    include_ascii_map: bool = False,
 ) -> dict[str, Any]:
     in_path = in_path.resolve()
     if not in_path.is_file():
@@ -427,7 +517,7 @@ def inspect_drawing(
     converted_tmp = None
     dxf_path = in_path
     if in_path.suffix.lower() == ".dwg":
-        tmp_dir = _get_tmp_root()
+        tmp_dir = _get_temp_root()
         converted_tmp = tmp_dir / f"inspect_{in_path.stem}.dxf"
         conv = _convert_file(in_path, converted_tmp, version="2018", accore=accore)
         if not conv["ok"]:
@@ -516,12 +606,28 @@ def inspect_drawing(
                 if len(cleaned) >= 4:
                     if not LineString(cleaned).is_simple:
                         self_intersections.append({"handle": handle, "layer": layer})
+                if len(cleaned) >= 2 and layer not in ("图框标题栏", "剖面线", "剖面填充", "视口_不打印"):
+                    collision_lines.append((handle, layer, LineString(cleaned)))
 
         elif dxftype in ("CIRCLE", "ARC"):
             cx, cy = float(e.dxf.center.x), float(e.dxf.center.y)
             r = float(e.dxf.radius)
             expand_pt(cx - r, cy - r)
             expand_pt(cx + r, cy + r)
+            if r > 1e-6 and layer not in ("图框标题栏", "剖面线", "剖面填充", "视口_不打印"):
+                if dxftype == "CIRCLE":
+                    a0, a1, segs = 0.0, 2.0 * math.pi, 16
+                else:
+                    a0 = math.radians(float(e.dxf.start_angle))
+                    a1 = math.radians(float(e.dxf.end_angle))
+                    if a1 <= a0:
+                        a1 += 2.0 * math.pi
+                    segs = max(6, int((a1 - a0) / (2.0 * math.pi) * 16))
+                arc_pts = [
+                    (cx + r * math.cos(a0 + (a1 - a0) * k / segs), cy + r * math.sin(a0 + (a1 - a0) * k / segs))
+                    for k in range(segs + 1)
+                ]
+                collision_lines.append((handle, layer, LineString(arc_pts)))
 
         elif dxftype == "DIMENSION":
             try:
@@ -705,7 +811,7 @@ def inspect_drawing(
         + len(auditor.fixes)
     )
 
-    return {
+    result_dict: dict[str, Any] = {
         "ok": True,
         "file": str(in_path),
         "dxf_version": doc.dxfversion,
@@ -748,6 +854,70 @@ def inspect_drawing(
         },
     }
 
+    if include_ascii_map and bbox and bbox["width"] > 0 and bbox["height"] > 0:
+        cols, rows = 60, 20
+        bx0, by0 = bbox["min"]
+        bw, bh = bbox["width"], bbox["height"]
+        counts = [[0 for _ in range(cols)] for _ in range(rows)]
+        tags = [[" " for _ in range(cols)] for _ in range(rows)]
+        quad = {"top_left": 0, "top_right": 0, "bottom_left": 0, "bottom_right": 0}
+        mid_x, mid_y = bx0 + bw / 2.0, by0 + bh / 2.0
+
+        def _plot_pt(px: float, py: float, mark: str = ".") -> None:
+            c = max(0, min(cols - 1, int((px - bx0) / bw * (cols - 1))))
+            r = max(0, min(rows - 1, int((1.0 - (py - by0) / bh) * (rows - 1))))
+            counts[r][c] += 1
+            if mark == "!":
+                tags[r][c] = "!"
+            elif mark == "T" and tags[r][c] != "!":
+                tags[r][c] = "T"
+            elif tags[r][c] == " ":
+                tags[r][c] = "."
+            qkey = ("top_" if py >= mid_y else "bottom_") + ("right" if px >= mid_x else "left")
+            quad[qkey] += 1
+
+        for _, _, ln in collision_lines:
+            coords = list(ln.coords)
+            for k in range(len(coords) - 1):
+                x1, y1 = coords[k]
+                x2, y2 = coords[k + 1]
+                steps = max(2, min(16, int(math.hypot(x2 - x1, y2 - y1) / max(bw, bh) * 40) + 1))
+                for s in range(steps + 1):
+                    t = s / steps
+                    _plot_pt(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, ".")
+
+        warn_handles = {item["text_handle"] for item in text_line_collisions}
+        for item in text_overlaps:
+            warn_handles.add(item.get("a_handle", ""))
+            warn_handles.add(item.get("b_handle", ""))
+
+        for h_txt, _, (tx0, ty0, tx1, ty1) in text_boxes:
+            cx, cy = (tx0 + tx1) / 2.0, (ty0 + ty1) / 2.0
+            _plot_pt(cx, cy, "!" if h_txt in warn_handles else "T")
+
+        lines_ascii: list[str] = []
+        for r in range(rows):
+            row_chars = []
+            for c in range(cols):
+                if tags[r][c] in ("!", "T"):
+                    row_chars.append(tags[r][c])
+                elif counts[r][c] >= 4:
+                    row_chars.append("#")
+                elif counts[r][c] >= 1:
+                    row_chars.append(".")
+                else:
+                    row_chars.append(" ")
+            lines_ascii.append("|" + "".join(row_chars) + "|")
+
+        result_dict["layout_summary"] = {
+            "aspect_ratio_w_over_h": round(bw / bh, 3),
+            "quadrant_sample_density": quad,
+            "legend": "# dense geometry, . sparse geometry, T text label, ! text overlap/line collision",
+        }
+        result_dict["ascii_map"] = lines_ascii
+
+    return result_dict
+
 
 def _configure_cjk_matplotlib() -> None:
     candidates = ["SimSun", "Microsoft YaHei", "SimHei", "DengXian"]
@@ -774,7 +944,7 @@ def render_drawing(
     converted_tmp = None
     dxf_path = in_path
     if in_path.suffix.lower() == ".dwg":
-        tmp_dir = _get_tmp_root()
+        tmp_dir = _get_temp_root()
         converted_tmp = tmp_dir / f"render_{in_path.stem}.dxf"
         conv = _convert_file(in_path, converted_tmp, version="2018", accore=accore)
         if not conv["ok"]:
@@ -882,7 +1052,9 @@ def plot_pdf_native(
     dpi: int = 220,
     accore: Path | None = None,
 ) -> dict[str, Any]:
-    """Plot a DXF/DWG to print-ready vector PDF via native AutoCAD 2025 accoreconsole -PLOT."""
+    """Plot a DXF/DWG to print-ready vector PDF via native AutoCAD accoreconsole -PLOT.
+    Automatically tries zh-CN paper name first and falls back to en-US MM paper name if needed.
+    """
     in_path = in_path.resolve()
     out_pdf = out_pdf.resolve()
     if not in_path.is_file():
@@ -892,66 +1064,78 @@ def plot_pdf_native(
         out_pdf.unlink()
 
     accore_bin = _find_accore(str(accore) if accore else None)
-    paper_name, orient = PDF_PAPER_NAMES.get(sheet.upper(), PDF_PAPER_NAMES["A3L"])
+    sheet_key = sheet.upper()
+    candidates = [
+        PDF_PAPER_NAMES.get(sheet_key, PDF_PAPER_NAMES["A3L"]),
+        PDF_PAPER_NAMES_EN.get(sheet_key, PDF_PAPER_NAMES_EN["A3L"]),
+    ]
     is_model = layout.lower() == "model"
     area = "E" if is_model else "L"
     pdf_str = str(out_pdf)
 
-    if is_model:
-        scr = "\n".join([
-            "_FILEDIA 0",
-            "_CMDDIA 0",
-            "_-PLOT",
-            "Y",
-            layout,
-            "DWG To PDF.pc3",
-            paper_name,
-            "M",
-            orient,
-            "N",
-            area,
-            scale,
-            "C",
-            "Y",
-            ctb,
-            "Y",
-            "A",
-            f'"{pdf_str}"',
-            "N",
-            "Y",
-            "_QUIT Y",
-            "",
-        ])
-    else:
-        scr = "\n".join([
-            "_FILEDIA 0",
-            "_CMDDIA 0",
-            "_-PLOT",
-            "Y",
-            layout,
-            "DWG To PDF.pc3",
-            paper_name,
-            "M",
-            orient,
-            "N",
-            area,
-            scale,
-            "0.00,0.00",
-            "Y",
-            ctb,
-            "Y",
-            "N",
-            "N",
-            "N",
-            f'"{pdf_str}"',
-            "N",
-            "Y",
-            "_QUIT Y",
-            "",
-        ])
-
-    res = _run_accore_script(in_path, scr, accore=accore_bin, timeout=120)
-    ok = out_pdf.is_file() and out_pdf.stat().st_size > 0
+    res: dict[str, Any] = {}
+    paper_name = candidates[0][0]
+    ok = False
+    for p_name, orient in candidates:
+        paper_name = p_name
+        if out_pdf.exists():
+            out_pdf.unlink()
+        if is_model:
+            scr = "\n".join([
+                "_FILEDIA 0",
+                "_CMDDIA 0",
+                "_-PLOT",
+                "Y",
+                layout,
+                "DWG To PDF.pc3",
+                paper_name,
+                "M",
+                orient,
+                "N",
+                area,
+                scale,
+                "C",
+                "Y",
+                ctb,
+                "Y",
+                "A",
+                f'"{pdf_str}"',
+                "N",
+                "Y",
+                "_QUIT Y",
+                "",
+            ])
+        else:
+            scr = "\n".join([
+                "_FILEDIA 0",
+                "_CMDDIA 0",
+                "_-PLOT",
+                "Y",
+                layout,
+                "DWG To PDF.pc3",
+                paper_name,
+                "M",
+                orient,
+                "N",
+                area,
+                scale,
+                "0.00,0.00",
+                "Y",
+                ctb,
+                "Y",
+                "N",
+                "N",
+                "N",
+                f'"{pdf_str}"',
+                "N",
+                "Y",
+                "_QUIT Y",
+                "",
+            ])
+        res = _run_accore_script(in_path, scr, accore=accore_bin, timeout=120)
+        ok = out_pdf.is_file() and out_pdf.stat().st_size > 0
+        if ok:
+            break
     out_dict: dict[str, Any] = {
         "ok": ok,
         "input": str(in_path),
@@ -987,7 +1171,7 @@ def plot_pdf_native(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="AutoCAD 2025 + ezdxf deterministic CAD bridge")
+    parser = argparse.ArgumentParser(description="AutoCAD 2018+ & ezdxf deterministic CAD bridge")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_new = sub.add_parser("new-gb")
@@ -997,8 +1181,8 @@ def main() -> int:
     p_new.add_argument("--title", default="未命名工程图")
     p_new.add_argument("--dwg-no", default="GB-001")
     p_new.add_argument("--material", default="-")
-    p_new.add_argument("--designer", default="AutoCAD Master")
-    p_new.add_argument("--date", default="2026-12-28")
+    p_new.add_argument("--designer", default="Engineer")
+    p_new.add_argument("--date", default="2026-01-01")
     p_new.add_argument("--out", required=True)
 
     p_ins = sub.add_parser("inspect")
@@ -1006,6 +1190,7 @@ def main() -> int:
     p_ins.add_argument("--accore", default=None)
     p_ins.add_argument("--near-miss-tol", type=float, default=0.5)
     p_ins.add_argument("--skip-text-overlap", action="store_true")
+    p_ins.add_argument("--ascii-map", action="store_true", help="Include 60x20 ASCII layout map for text-only AI")
 
     p_conv = sub.add_parser("convert")
     p_conv.add_argument("--in", dest="inp", required=True)
@@ -1060,6 +1245,7 @@ def main() -> int:
                 Path(args.accore) if args.accore else None,
                 near_miss_tol=args.near_miss_tol,
                 skip_text_overlap=args.skip_text_overlap,
+                include_ascii_map=args.ascii_map,
             )
         elif args.cmd == "convert":
             result = _convert_file(

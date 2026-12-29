@@ -10,6 +10,8 @@ pymupdf>=1.24.0
 python-docx>=1.1.0
 latex2mathml>=3.7.0
 lxml>=5.0.0
-# Optional RC section analysis:
+# Optional pure-Python OMML fallback for WPS / Office-free machines:
+# mathml2omml>=0.0.1
+# Optional RC / steel section analysis:
 # concreteproperties>=0.8.0
 # sectionproperties>=3.10.0

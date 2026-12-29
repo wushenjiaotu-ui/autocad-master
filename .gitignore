@@ -16,5 +16,6 @@ Thumbs.db
 
 # Credentials / local configs
 .env
+env_config.json
 *.pem
 *.key

@@ -1,6 +1,6 @@
 ---
 name: autocad-master
-description: 高精度、高确定性的 AutoCAD / DXF 工程制图、审图修复与国标出图技能。使用 Python ezdxf/shapely/anaStruct 参数化精确建模与结构验算 + AutoCAD accoreconsole.exe 原生内核转换与批处理 + 拓扑/比例/假标注/文字碰撞审计 + 高清预览目检闭环 + 原生 Word 公式计算书联动。凡涉及画 2D 工程图、机械零件图、钢结构/混凝土施工图、修改或检查 .dwg/.dxf 图纸时使用。
+description: 高精度、高确定性的 AutoCAD 2018+/DXF 国标工程制图、Revit 2016 离线编译与外部工具挂载、钢/混凝土结构验算与 Word OMML 计算书联动技能。使用 Python ezdxf/shapely/anaStruct 参数化精确建模与结构验算 + AutoCAD accoreconsole.exe 原生内核转换与批处理 + Windows .NET 4 csc.exe Revit 2016 离线编译验证 + 拓扑/比例/假标注/文字碰撞审计 + 高清预览目检闭环 + Office/WPS 兼容原生 Word 公式计算书联动。凡涉及画 2D 工程图、机械零件图、钢结构/混凝土施工图、Revit 2016 建模脚本、修改或检查 .dwg/.dxf 图纸时使用。
 ---
 
 # AutoCAD Master（高精度确定性 CAD 工程师）
@@ -9,18 +9,24 @@ description: 高精度、高确定性的 AutoCAD / DXF 工程制图、审图修�
 
 ## 本机环境基准
 - **Python 引擎**：Python 3.11+ 虚拟环境（建议含 `ezdxf`、`shapely`、`anastruct`、`concreteproperties`、`sectionproperties`、`pymupdf`、`scipy`、`numpy`、`matplotlib`、`pillow`、`fonttools`、`python-docx`、`latex2mathml`、`lxml`）
-- **AutoCAD 2025 无界面真内核**：`accoreconsole.exe`（支持环境变量 `AUTOCAD_CORE_CONSOLE` 或 `--accore` 指定）（支持 DWG/DXF 互转与 `-PLOT` 原生 `DWG To PDF.pc3` + `.ctb` 矢量 PDF 打印）
-- **Office 公式转换表**：`C:\Program Files\Microsoft Office\root\Office16\MML2OMML.XSL`
+- **AutoCAD 2018+ 无界面真内核**：`accoreconsole.exe`（自动探测注册表、`PATH`、`env_config.json`、`AUTOCAD_CORE_CONSOLE` / `ACCORE_PATH` 或 `--accore`；支持中英文纸张名 `毫米`/`MM` 自动回退与 `-PLOT` 原生矢量 PDF 打印）
+- **Revit 2016 离线真编译与一键挂载**：Windows 内置 `.NET 4 / C# 5` `csc.exe` + 本机 `RevitAPI.dll` / `RevitAPIUI.dll`（无需 Visual Studio）
+- **Office / WPS 原生公式转换**：优先使用本机 `MML2OMML.XSL`（支持 `MML2OMML_XSL` 覆盖），无 Office 时自动回退纯 Python `mathml2omml`
 - **工具脚本**：
-  - `scripts/cad_bridge.py`（建底图 / 含 `STRtree` 压线审计 / 原生转换 / `-PLOT` 矢量 PDF + `pymupdf` 出图 / `CleanCJKBackend` 高清渲染）
+  - `scripts/check_env.py`（自动探测 Python 依赖、AutoCAD 2016–2026、Revit 2016–2025 与 `MML2OMML.XSL`，可选 `--write-config` 写入本地 `env_config.json`）
+  - `scripts/cad_bridge.py`（建底图 / 含 `LWPOLYLINE`+`CIRCLE`+`ARC` 的 `STRtree` 压线审计 / `--ascii-map` 纯文本 AI 布局视窗 / 原生转换 / 中英双语 `-PLOT` 矢量 PDF + `pymupdf` 出图 / `CleanCJKBackend` 高清渲染）
   - `scripts/cad_layout_helper.py`（基于 `shapely.strtree.STRtree` 的参数化标签自动避线/避字布局器）
+  - `scripts/revit2016_bridge.py` + `examples/revit2016_smoke_cmd.cs`（Revit 2016 离线 C# 5 编译校验 `compile-verify`、烟雾测试 `smoke-test` 与外部工具一键挂载 `install-addin` / `uninstall-addin`）
   - `scripts/gb50017_helper.py` + `data/gb50017_buckling.json`（GB 50017-2017 附录 D 稳定系数 953 格三源核实表 + 表 D.0.5 公式交叉校验 + 钢结构设计说明 7 项核查）
+  - `scripts/gb50010_helper.py`（GB 50010-2010(2015) 单筋矩形截面梁正截面受弯与斜截面受剪确定性验算、配筋推荐与输入边界保护）
   - `scripts/steel_section_helper.py` + `scripts/section_properties/`（MIT 闭式圆弧/直线积分截面引擎 + 国标 GB/T 706-2016 常用角钢/双角钢精确计算）
-  - `scripts/docx_math_helper.py`（LaTeX → 原生可编辑 Word OMML 公式 + 通用工程计算书排版）
+  - `scripts/docx_math_helper.py`（LaTeX → 原生可编辑 Word OMML 公式 + `mathml2omml` 无 Office/WPS 回退 + 通用工程计算书排版）
 - **规范速查**：
   - 机械制图：`references/gb-standards.md`
-  - 建筑/结构制图、多比例 A3、钢屋架/混凝土课设 DRC 契约：`references/gb-structural-standards.md`
-  - GB 50017 验算溯源、EN 10056 vs GB/T 706 对比与 `concrete-properties` 用法：`references/gb50017-checker.md`
+  - 建筑/结构/市政制图、多比例 A3/A2、钢屋架/混凝土课设 DRC 契约：`references/gb-structural-standards.md`
+  - GB 50017 验算溯源、EN 10056 vs GB/T 706 对比与 `concreteproperties` 用法：`references/gb50017-checker.md`
+  - Revit 2016 API 红线、C# 5 语法避坑与 AutoCAD 2013 DWG 双向联动：`references/revit-2016-automation.md`
+  - 开源依赖生态与装机参考：`references/opensource-ecosystem.md`
 
 ## 标准六步工程制图闭环
 
@@ -67,4 +73,17 @@ $br = ".\scripts\cad_bridge.py"
 
 # 6. 渲染高清白底工程预览 PNG（支持 --layout 渲染图纸空间视口）
 & $py $br render --in "./output/drawing.dxf" --out "./output/preview.png" --dpi 220
+
+# 7. 环境一键探测（Python 库 + AutoCAD + Revit + MML2OMML.XSL）
+& $py .\scripts\check_env.py --write-config
+
+# 8. Revit 2016 离线 C# 5 真编译校验与一键外部工具挂载（零 Visual Studio）
+& $py .\scripts\revit2016_bridge.py check
+& $py .\scripts\revit2016_bridge.py smoke-test
+& $py .\scripts\revit2016_bridge.py compile-verify --cs ".\work\build_model.cs"
+& $py .\scripts\revit2016_bridge.py install-addin --cs ".\work\build_model.cs" --name "一键建模"
+& $py .\scripts\revit2016_bridge.py uninstall-addin
+
+# 9. GB 50010 钢筋混凝土梁正截面受弯/斜截面受剪自检
+& $py .\scripts\gb50010_helper.py
 ```

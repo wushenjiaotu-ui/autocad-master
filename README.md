@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | [English](README.en.md)
 
-**高精度、高确定性的 AutoCAD / DXF 国标工程制图、结构验算与计算书联动 Skill / 工具包。**
+**高精度、高确定性的 AutoCAD 2018+ / DXF 国标工程制图、Revit 2016 离线编译与外部工具挂载、钢/混凝土结构验算与 Word OMML 计算书联动 Skill / DSH 插件。**
 
 > 本项目基于 **Google Antigravity** 平台，由 **Gemini 4 Neon** 协作完成设计与构建。
 
@@ -23,11 +23,47 @@
 - **`shapely.strtree.STRtree` 自动避线与 DRC 审计**：
   - `cad_layout_helper.py` 自动为文字标注寻找无碰撞位置；
   - `cad_bridge.py inspect` 检测零长线、重线、未闭合多段线、自相交、假标注（`DIMENSION` 文字硬覆盖）、文字重叠、文字压线与 CJK 字体缺失。
+- **Revit 2016 离线真编译校验与一键外部工具挂载（v3.1.0 新增）**：
+  - `scripts/revit2016_bridge.py` 直接调用 Windows 内置 `.NET 4 / C# 5` 官方编译器（`csc.exe`，**无需安装 Visual Studio**）链接本机 `RevitAPI.dll` 与 `RevitAPIUI.dll`；
+  - `compile-verify` 在终端即刻暴露 API 误用（如误写 Revit 2021+ 的 `ForgeTypeId` / `Floor.Create`）或 C# 6+ 语法错误，做到 0 编译错误再交付；
+  - `install-addin` 一键编译 `.dll` 并注册到 Revit 2016「附加模块 → 外部工具」，告别宏管理器手动复制粘贴（支持 `uninstall-addin` 一键清理）；
+  - 随包提供 `examples/revit2016_smoke_cmd.cs` 烟雾测试与 `references/revit-2016-automation.md`（含 `CAD → Revit 2016` 必转 `--version 2013` 等避坑红线）。
+- **GB 50010-2010(2015) 钢筋混凝土梁确定性验算（v3.1.0 新增）**：
+  - `scripts/gb50010_helper.py` 覆盖单筋矩形截面正截面受弯（含最小配筋率、单排净距与配筋推荐）、斜截面受剪（含截面限值、配箍率与最大箍筋间距校验）及输入合法性保护，杜绝 `kN·m` vs `N·mm` 换算失误。
+- **跨机环境自动探测（v3.1.0 新增）**：
+  - `scripts/check_env.py` 自动扫描 Python 依赖、AutoCAD 2016–2026（含注册表本地化子键如 `ACAD-1001:804`）、Revit 2016–2025 与 `MML2OMML.XSL`，支持 `--write-config` 写入本地 `env_config.json`（已被 `.gitignore` 忽略）。
 - **AutoCAD 无界面真内核（`accoreconsole.exe`）**：
-  - 原生 DXF ↔ DWG 双向转换与 `.scr` 批处理；
-  - 原生 `-PLOT` 调用 `DWG To PDF.pc3` + `.ctb` 输出真 1:1 矢量 PDF（支持中文版 AutoCAD `毫米` 纸张名），配合 `pymupdf` 同步导出高清预览 PNG。
-- **原生可编辑 Word 公式计算书（OMML）**：
-  - `docx_math_helper.py` 基于 `latex2mathml` + `MML2OMML.XSL` + `python-docx`，直接输出 Word 内可双击编辑的原生数学公式与规范化计算书。
+  - 原生 DXF ↔ DWG 双向转换与 `.scr` 批处理（兼容 `AUTOCAD_CORE_CONSOLE` 与 `ACCORE_PATH` 环境变量，移除硬编码 `/l zh-CN`）；
+  - 原生 `-PLOT` 调用 `DWG To PDF.pc3` + `.ctb` 输出真 1:1 矢量 PDF，**支持中文版 `毫米` 与英文版 `MM` 纸张名自动回退**，配合 `pymupdf` 同步导出高清预览 PNG。
+- **原生可编辑 Word 公式计算书（OMML，Office/WPS 双通道）**：
+  - `docx_math_helper.py` 优先走 Microsoft Office `MML2OMML.XSL`（支持 `MML2OMML_XSL` 与 `env_config.json` 配置），**无 Office / 仅装 WPS 时自动回退纯 Python `mathml2omml`**，直接输出双击可编辑的原生公式与规范化计算书。
+
+---
+
+## v3.1.0 更新日志（新增功能与 Bug 修复）
+
+### 新增功能
+1. 整合 **Revit 2016 离线编译与外部工具挂载补丁**（`scripts/revit2016_bridge.py`、`examples/revit2016_smoke_cmd.cs`、`references/revit-2016-automation.md`）。
+2. 新增 **`scripts/gb50010_helper.py`**：GB 50010-2010(2015) 钢筋混凝土矩形梁受弯/受剪验算与配筋推荐引擎。
+3. 新增 **`scripts/check_env.py`**：自动扫描本机 Python 依赖、AutoCAD（2016–2026 注册表/磁盘）、Revit（2016–2025）与 `MML2OMML.XSL`。
+4. 升级 **`scripts/cad_bridge.py`**：
+   - 新增 Windows 注册表（含多语言本地化子键）自动发现；
+   - 新增 `LWPOLYLINE` / `CIRCLE` / `ARC` 纳入 `STRtree` 文字压线审计（自动跳过图框/剖面线/视口层）；
+   - 新增 `--ascii-map` 60×20 字符布局视窗，方便纯文本模型快速感知图面密度与碰撞分布；
+   - 新增中英文 PDF 纸张名（`毫米` / `MM`）自动回退，并移除硬编码 `/l zh-CN`。
+5. 升级 **`scripts/docx_math_helper.py`**：新增纯 Python `mathml2omml` 无 Office / WPS 回退通道及 `MML2OMML_XSL` / `env_config.json` 配置读取。
+6. 扩充 **`references/gb-structural-standards.md`**（覆盖建筑/道路/市政制图标准与比例规范）并新增 **`references/opensource-ecosystem.md`**（开源依赖与装配参考）。
+
+### Bug 修复与兼容性完善
+1. **修复 `revit2016_bridge.py` XML 注入/损坏风险**：生成 `.addin` manifest 时对 `Name`、`Assembly`、`FullClassName`、`year` 增加 XML 转义（`xml.sax.saxutils.escape`），避免用户名或插件名含 `&`、`<`、`>` 等字符导致 Revit 加载失败。
+2. **修复 `revit2016_bridge.py` 类名探测误判**：`detect_command_class()` 扫描前自动剔除 C# `//`、`/* */` 注释与字符串字面量，防止误抓注释掉的类名或命名空间。
+3. **修复 `revit2016_bridge.py` 边界检查**：过滤空的 `extra_refs`、补齐 `smoke-test` 缺失文件友好报错，并在检测到的 Revit 安装年份与 `--year` 不一致时给出提示。
+4. **修复 `references/revit-2016-automation.md` C# 5 语法错误**：将文档中不兼容内置 `csc.exe` 的 C# 6 写法（`=>` 表达式方法体）修正为标准 C# 5 块语句 `{ return ...; }`，并补齐 `revit2016_bridge.py` 零 VS 主推流程。
+5. **完善 `gb50010_helper.py` 输入校验**：对非法混凝土/钢筋牌号、负弯矩/剪力、零/负截面尺寸与箍筋间距返回结构化 `{"ok": false, "error": ...}`，并修复 `As_req == 0` 除零边界。
+6. **完善环境变量与旧版示例兼容性**：
+   - `cad_bridge.py` 与 `check_env.py` 同时兼容 `AUTOCAD_CORE_CONSOLE` 与 `ACCORE_PATH`，并保留 `CAD_TMP_DIR` 覆盖能力；
+   - `docx_math_helper.py` 保留 `init_usc_doc` / `add_usc_heading` 别名，确保既有 `examples/truss-showcase/` 示例零改动正常运行；
+   - DSH Bundle (`package.json` + `lib/index.js`) 同步打包 `examples/revit2016_smoke_cmd.cs`，确保插件安装后立即可跑 `revit2016_bridge.py smoke-test`。
 
 ---
 
@@ -45,16 +81,22 @@ autocad-master/
 │   └── gb50017_buckling.json         # GB 50017-2017 附录 D 三源核实稳定系数数据
 ├── references/
 │   ├── gb-standards.md               # 国标机械制图速查
-│   ├── gb-structural-standards.md    # 国标建筑/结构制图与 DRC 契约
-│   └── gb50017-checker.md            # GB 50017 验算溯源、EN 10056 vs GB/T 706 对比说明
+│   ├── gb-structural-standards.md    # 国标建筑/结构/市政制图与 DRC 契约
+│   ├── gb50017-checker.md            # GB 50017 验算溯源、EN 10056 vs GB/T 706 对比说明
+│   ├── revit-2016-automation.md      # Revit 2016 API 红线、C# 5 规范与 CAD 联动避坑
+│   └── opensource-ecosystem.md       # 开源依赖全景清单与装机指南
 ├── scripts/
-│   ├── cad_bridge.py                 # 建国标底图 / DRC 审计 / 原生转换 / -PLOT PDF / 高清渲染
+│   ├── check_env.py                  # 一键探测 Python / AutoCAD / Revit / MML2OMML.XSL
+│   ├── cad_bridge.py                 # 建国标底图 / STRtree DRC 审计 / --ascii-map / 双语 -PLOT PDF / 渲染
 │   ├── cad_layout_helper.py          # STRtree 标签自动避线避字布局器
+│   ├── revit2016_bridge.py           # Revit 2016 离线 csc.exe 编译验证与 .addin 一键挂载
 │   ├── gb50017_helper.py             # 附录 D 查表/公式双核与设计说明审计
+│   ├── gb50010_helper.py             # GB 50010 混凝土梁正截面受弯/斜截面受剪验算与配筋推荐
 │   ├── steel_section_helper.py       # GB/T 706-2016 角钢/双角钢精确计算
-│   ├── docx_math_helper.py           # LaTeX -> 原生 Word OMML 公式与计算书排版
+│   ├── docx_math_helper.py           # LaTeX -> 原生 Word OMML 公式（Office/WPS 双通道）
 │   └── section_properties/           # 闭式圆弧/直线截面属性积分核心（MIT）
 ├── examples/
+│   ├── revit2016_smoke_cmd.cs        # Revit 2016 纯 C# 5 烟雾编译与轴网命令模板
 │   └── truss-showcase/               # 21m 简支梯形钢屋架全链路示例（含成图与 spec_v3.json）
 └── docs/
     └── truss_showcase_v3.png         # 示例效果图
@@ -126,13 +168,13 @@ python build_calc_excerpt_v3.py
 
 ```bash
 # 从 GitHub Release 安装预打包 tarball（推荐，最快）
-dsh plugin add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.0.0/dsh-autocad-master-3.0.0.tgz
+dsh plugin add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.1.0/dsh-autocad-master-3.1.0.tgz
 
 # 或直接从 GitHub 仓库安装
 dsh plugin add github:wushenjiaotu-ui/autocad-master
 
 # 指定桌面端 profile 安装时可加 --profile desktop：
-# dsh plugin --profile desktop add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.0.0/dsh-autocad-master-3.0.0.tgz
+# dsh plugin --profile desktop add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.1.0/dsh-autocad-master-3.1.0.tgz
 ```
 
 ### 方式二：手动作为 Skill 目录安装
@@ -164,6 +206,7 @@ dsh plugin add github:wushenjiaotu-ui/autocad-master
 | [`pymupdf/PyMuPDF`](https://github.com/pymupdf/PyMuPDF) | AGPL-3.0 / 商业 | AutoCAD 打印矢量 PDF 转高清预览 PNG（视觉目检） |
 | [`python-openxml/python-docx`](https://github.com/python-openxml/python-docx) | MIT | 工程计算书 Word 文档生成与表格/插图排版 |
 | [`roniemartinez/latex2mathml`](https://github.com/roniemartinez/latex2mathml) | MIT | LaTeX 公式转 MathML，配合 Office `MML2OMML.XSL` 生成可编辑原生 Word OMML 公式 |
+| `mathml2omml`（可选） | MIT | 无 Microsoft Office（如 WPS）环境下的纯 Python MathML → OMML 回退转换 |
 | `numpy` / `scipy` / `matplotlib` / `pillow` / `fonttools` / `lxml` | BSD / MIT 等 | 数值计算、渲染绘图、CJK 字体元数据解析与 XML 处理 |
 
 - **重要免责声明**：本工具包用于工程学习、课程设计与辅助制图校验。上游型钢数据与规范条文涉及多版本差异，正式施工图与签审计算书**必须**由注册工程师对照现行有效国家标准全文及官方型钢表人工复核。
@@ -178,15 +221,11 @@ dsh plugin add github:wushenjiaotu-ui/autocad-master
 
 > Full English documentation: [README.en.md](README.en.md)
 
-**AutoCAD Master** is a deterministic AutoCAD / DXF engineering drafting, GB structural verification, DRC auditing, and native Word OMML calculation-book toolkit & AI Agent Skill.
+**AutoCAD Master** is a deterministic AutoCAD 2018+ / DXF engineering drafting, Revit 2016 offline C# 5 compile-verify & addin deployment, GB 50017 steel / GB 50010 RC verification, DRC auditing, and Office/WPS-compatible native Word OMML calculation-book toolkit & DSH Skill Bundle.
 
 > Built in **Google Antigravity** with **Gemini 4 Neon**.
 
-- **Single Source of Truth (`spec.json`)**: Drives `.dxf/.dwg` drawings, gusset node details, member schedules, and editable `.docx` calculation books in sync — zero fake dimension overrides.
-- **Structural Verification**: `anaStruct` 2D FEM checks, triple-source verified GB 50017-2017 Appendix D buckling tables (`data/gb50017_buckling.json`, cross-checked against Table D.0.5 formulas), and closed-form angle section integration for GB/T 706-2016.
-- **`STRtree` Collision Avoidance & DRC**: Automatic non-overlapping label placement (`scripts/cad_layout_helper.py`) and spatial text-vs-line collision auditing (`scripts/cad_bridge.py inspect`).
-- **Native AutoCAD Core Console (`accoreconsole.exe`)**: Headless DXF ↔ DWG conversion and native `-PLOT` vector PDF output (with `pymupdf` PNG preview rendering); supports auto-discovery, `--accore`, or `AUTOCAD_CORE_CONSOLE`.
-- **Native Word Equations (OMML)**: LaTeX-to-OMML conversion via `latex2mathml` + `MML2OMML.XSL` + `python-docx`.
+- **v3.1.0 Highlights**: Added `scripts/revit2016_bridge.py` + `examples/revit2016_smoke_cmd.cs` + `references/revit-2016-automation.md` (zero-VS `.NET 4 csc.exe` compile verification & one-click External Tools `.addin` deployment), `scripts/gb50010_helper.py` (GB 50010-2010(2015) RC beam flexure/shear & rebar recommendations), `scripts/check_env.py` (AutoCAD/Revit/Office auto-discovery), bilingual `MM`/`毫米` `-PLOT` fallback, `LWPOLYLINE`/`CIRCLE`/`ARC` `STRtree` collision checks, `--ascii-map` text-AI layout map, and pure-Python `mathml2omml` fallback for WPS users. Fixed `.addin` XML escaping, comment-safe `IExternalCommand` detection, C# 5 doc syntax, `gb50010_helper.py` input validation, `AUTOCAD_CORE_CONSOLE`/`ACCORE_PATH`/`CAD_TMP_DIR` compatibility, and `init_usc_doc`/`add_usc_heading` aliases.
 
 Quick start: `pip install -r requirements.txt`, then run `python examples/truss-showcase/calc_truss_spec_v3.py`, `draw_truss_a3_v3.py`, and `build_calc_excerpt_v3.py`.
 

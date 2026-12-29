@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | [English](README.en.md)
 
-**Deterministic AutoCAD / DXF engineering drafting, GB code verification, DRC auditing, and native Word OMML calculation-book toolkit & AI Agent Skill.**
+**Deterministic AutoCAD 2018+ / DXF engineering drafting, Revit 2016 offline C# 5 compile-verify & addin deployment, GB 50017 steel / GB 50010 RC verification, DRC auditing, and Office/WPS-compatible native Word OMML calculation-book toolkit & DSH Skill Bundle.**
 
 > Built in **Google Antigravity** with **Gemini 4 Neon**.
 
@@ -13,8 +13,27 @@
 - **Single Source of Truth (`spec.json`)**: Drives `.dxf/.dwg` drawings, gusset details, member schedules, and `.docx` calculation books simultaneously with zero fake dimension overrides.
 - **Structural Verification**: `anaStruct` 2D FEM checks, triple-source verified GB 50017-2017 Appendix D buckling tables (`data/gb50017_buckling.json`, 953 cells cross-checked against Table D.0.5 formulas), and closed-form angle section integration for GB/T 706-2016.
 - **`STRtree` Collision Avoidance & DRC**: Automatic non-overlapping label placement (`cad_layout_helper.py`) and spatial text-vs-line collision auditing, duplicate/zero-length/self-intersection checks, and dimension override verification (`cad_bridge.py inspect`).
-- **Native AutoCAD Core Console (`accoreconsole.exe`)**: Headless DXF ↔ DWG conversion, `.scr` batch automation, and native `-PLOT` vector PDF generation (with `pymupdf` PNG export). Supports auto-discovery, `--accore`, or `AUTOCAD_CORE_CONSOLE`.
-- **Editable Word Equations (OMML)**: Converts LaTeX expressions to native editable Word equations via `latex2mathml` + `MML2OMML.XSL` + `python-docx`.
+- **Revit 2016 Offline C# 5 Verification & One-Click Add-In (`v3.1.0`)**: `scripts/revit2016_bridge.py` invokes Windows' built-in `.NET 4 csc.exe` (no Visual Studio needed) against local `RevitAPI.dll` / `RevitAPIUI.dll` to compile-verify AI-generated commands (`compile-verify`, `smoke-test`) and deploy one-click External Tools (`install-addin`, `uninstall-addin`). Includes `examples/revit2016_smoke_cmd.cs` and `references/revit-2016-automation.md`.
+- **GB 50010-2010(2015) RC Beam Helper (`v3.1.0`)**: `scripts/gb50010_helper.py` provides deterministic rectangular beam flexure, shear, spacing, and single-row rebar suggestion checks with input validation guards.
+- **Environment Auto-Discovery (`v3.1.0`)**: `scripts/check_env.py` scans Python packages, AutoCAD 2016–2026 (including localized Windows Registry subkeys), Revit 2016–2025, and `MML2OMML.XSL`, optionally saving `env_config.json`.
+- **Native AutoCAD Core Console (`accoreconsole.exe`)**: Headless DXF ↔ DWG conversion, `.scr` batch automation, and native `-PLOT` vector PDF generation with automatic zh-CN `毫米` / en-US `MM` paper-name fallback (supports `env_config.json`, `AUTOCAD_CORE_CONSOLE`, `ACCORE_PATH`, `--accore`, Registry, and drive auto-discovery).
+- **Editable Word Equations (OMML, Office & WPS)**: Converts LaTeX expressions via `MML2OMML.XSL` when Microsoft Office is installed, or falls back to pure-Python `mathml2omml` on Office-free / WPS systems.
+
+## What's New & Fixed in v3.1.0
+
+### Added
+- Integrated **Revit 2016** offline C# 5 compile verifier & External Tool addin installer (`scripts/revit2016_bridge.py`, `examples/revit2016_smoke_cmd.cs`, `references/revit-2016-automation.md`).
+- Added **`scripts/gb50010_helper.py`** for GB 50010-2010(2015) RC beam flexural/shear checks and rebar recommendations.
+- Added **`scripts/check_env.py`** for cross-machine AutoCAD/Revit/Office/Python environment discovery.
+- Upgraded **`scripts/cad_bridge.py`**: Windows Registry auto-scan (including localized subkeys), `LWPOLYLINE`/`CIRCLE`/`ARC` inclusion in `STRtree` collision auditing, `--ascii-map` 60×20 text-AI layout view, bilingual `毫米`/`MM` PDF paper fallback, and removal of hardcoded `/l zh-CN`.
+- Upgraded **`scripts/docx_math_helper.py`**: pure-Python `mathml2omml` fallback and `MML2OMML_XSL`/`env_config.json` lookup.
+- Expanded **`references/gb-structural-standards.md`** (building/road/municipal standards) and added **`references/opensource-ecosystem.md`**.
+
+### Fixed & Hardened
+- **`revit2016_bridge.py`**: XML-escaped `.addin` manifest fields (`xml.sax.saxutils.escape`) to prevent broken manifests when names/paths contain `&`, `<`, or `>`; stripped C# comments and string literals before `IExternalCommand` regex detection; filtered blank `extra_refs`, added missing smoke-test guard, and warned on Revit folder year vs `--year` mismatch.
+- **`references/revit-2016-automation.md`**: replaced C# 6 expression-bodied sample (`=>`) with valid C# 5 block syntax compatible with built-in `csc.exe`, and documented `revit2016_bridge.py` as the primary zero-VS workflow.
+- **`gb50010_helper.py`**: added validation guards for unsupported grades, negative forces, invalid geometry/spacing, and `As_req == 0` division edge cases.
+- **Backward compatibility**: preserved `AUTOCAD_CORE_CONSOLE` + `ACCORE_PATH`, `CAD_TMP_DIR`, and `docx_math_helper.py` `init_usc_doc`/`add_usc_heading` aliases; bundled `examples/revit2016_smoke_cmd.cs` inside the DSH package so `smoke-test` works immediately after plugin install.
 
 ## Quick Start
 
@@ -53,13 +72,13 @@ This repository is also a **zero-dependency DeepSeek Harness (DSH) Skill Bundle 
 
 ```bash
 # Install the pre-packed GitHub Release tarball
-dsh plugin add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.0.0/dsh-autocad-master-3.0.0.tgz
+dsh plugin add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.1.0/dsh-autocad-master-3.1.0.tgz
 
 # Or install directly from GitHub
 dsh plugin add github:wushenjiaotu-ui/autocad-master
 
 # For the desktop profile specifically:
-# dsh plugin --profile desktop add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.0.0/dsh-autocad-master-3.0.0.tgz
+# dsh plugin --profile desktop add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.1.0/dsh-autocad-master-3.1.0.tgz
 ```
 
 ### Option 2: Manual Skill Directory
@@ -73,7 +92,7 @@ Copy this repository into `~/.dsh/skills/autocad-master/` for **DeepSeek Harness
 - [`yuluo554/steel-design-checker`](https://github.com/yuluo554/steel-design-checker) (MIT License) — triple-source verified GB 50017-2017 Appendix D buckling tables (`data/gb50017_buckling.json`) and design-note audit rules.
 
 ### Core Open-Source Dependencies
-- [`mozman/ezdxf`](https://github.com/mozman/ezdxf) (MIT) · [`shapely/shapely`](https://github.com/shapely/shapely) (BSD-3-Clause) · [`anastruct/anaStruct`](https://github.com/anastruct/anaStruct) (LGPL-3.0-or-later) · [`robbievanleeuwen/concrete-properties`](https://github.com/robbievanleeuwen/concrete-properties) (MIT, optional) · [`pymupdf/PyMuPDF`](https://github.com/pymupdf/PyMuPDF) (AGPL-3.0 / Commercial) · [`python-openxml/python-docx`](https://github.com/python-openxml/python-docx) (MIT) · [`roniemartinez/latex2mathml`](https://github.com/roniemartinez/latex2mathml) (MIT).
+- [`mozman/ezdxf`](https://github.com/mozman/ezdxf) (MIT) · [`shapely/shapely`](https://github.com/shapely/shapely) (BSD-3-Clause) · [`anastruct/anaStruct`](https://github.com/anastruct/anaStruct) (LGPL-3.0-or-later) · [`robbievanleeuwen/concrete-properties`](https://github.com/robbievanleeuwen/concrete-properties) (MIT, optional) · [`pymupdf/PyMuPDF`](https://github.com/pymupdf/PyMuPDF) (AGPL-3.0 / Commercial) · [`python-openxml/python-docx`](https://github.com/python-openxml/python-docx) (MIT) · [`roniemartinez/latex2mathml`](https://github.com/roniemartinez/latex2mathml) (MIT) · `mathml2omml` (MIT, optional WPS fallback).
 
 - **Disclaimer**: Intended for learning, coursework, and drafting verification assistance. Always verify final construction drawings and calculations against official national standards and qualified engineering review.
 
