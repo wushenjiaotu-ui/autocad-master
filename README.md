@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | [English](README.en.md)
 
-**高精度、高确定性的 AutoCAD 2018+ / DXF 国标工程制图、Revit 2016 离线编译与外部工具挂载、钢/混凝土结构验算与 Word OMML 计算书联动 Skill / DSH 插件。**
+**高精度、高确定性的 AutoCAD 2016–2026 / DXF 国标工程制图、Revit 2016–2020 离线编译与外部工具挂载、钢/混凝土结构验算与 Word OMML 计算书联动 Skill / DSH 插件。**
 
 > 本项目基于 **Google Antigravity** 平台，由 **Gemini 4 Neon** 协作完成设计与构建。
 
@@ -39,6 +39,23 @@
   - `docx_math_helper.py` 优先走 Microsoft Office `MML2OMML.XSL`（支持 `MML2OMML_XSL` 与 `env_config.json` 配置），**无 Office / 仅装 WPS 时自动回退纯 Python `mathml2omml`**，直接输出双击可编辑的原生公式与规范化计算书。
 
 ---
+
+## 兼容性范围（实测与自动探测）
+
+| 软件 | 适配范围 | 实测情况 | 说明 |
+| :--- | :--- | :--- | :--- |
+| **AutoCAD** | **`2016–2026`** | **`2018`、`2025` 真机实测通过** | 纯 `.dxf` 建模/DRC/渲染/计算书**无需安装 AutoCAD**；`accoreconsole.exe` 自动扫注册表与磁盘，中英文纸张名（`毫米`/`MM`）自动回退；导给 Revit `2016–2017` 链接的 `.dwg` 请用 `--version 2013` |
+| **Revit** | **`2016–2020`** | **`2016` 全链路实测（编译+挂载+建模）；`2020` 真实 `RevitAPI.dll` 离线编译全绿** | 基于 Windows 内置 `.NET 4 / C# 5` `csc.exe` + 旧版 `DisplayUnitType` / `NewFloor` API；`install-addin --year auto` 自动匹配检测到的年份 |
+| **Revit `2021+`** | **暂不支持** | — | `2021+` 改用 `ForgeTypeId`/`UnitTypeId`，`2022+` 改用 `Floor.Create`，`2025+` 升级为 `.NET 8`（无法由内置 `.NET 4 csc.exe` 编译）；`check` 会给出明确警告 |
+| **Word / WPS** | Office 2015/2016+ / WPS | Office `MML2OMML.XSL` 实测通过 | 优先走 `MML2OMML.XSL`，无 Office 时自动回退纯 Python `mathml2omml` |
+
+---
+
+## v3.1.2 适配范围扩展与探测修复
+
+- **明确并实测扩展兼容范围**：AutoCAD **`2016–2026`**（`2018`/`2025` 实测），Revit **`2016–2020`**（`2016` 全链路实测 + **`2020` 真实 `RevitAPI.dll` 离线烟雾与全 API 切面编译 0 错误通过**；`2021+` 暂不适配并给出明确提示）。
+- **`revit2016_bridge.py` 升级**：`--year` 支持 `auto` 自动从检测到的 Revit 目录提取目标年份（默认回退 `2016`）、多版本并存时优先 `2016–2020`、新增 `X:\revit\Revit YYYY\` 磁盘扫描路径、默认值改为 ASCII 按钮名 `CourseDesignAI Build`，并在检测到 Revit `2021+` 时输出明确不兼容警告。
+- **`check_env.py` 升级**：同步补齐 `X:\revit\Revit YYYY\Revit.exe` 自动探测路径。
 
 ## v3.1.1 实战修复补丁
 
@@ -176,13 +193,13 @@ python build_calc_excerpt_v3.py
 
 ```bash
 # 从 GitHub Release 安装预打包 tarball（推荐，最快）
-dsh plugin add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.1.1/dsh-autocad-master-3.1.1.tgz
+dsh plugin add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.1.2/dsh-autocad-master-3.1.2.tgz
 
 # 或直接从 GitHub 仓库安装
 dsh plugin add github:wushenjiaotu-ui/autocad-master
 
 # 指定桌面端 profile 安装时可加 --profile desktop：
-# dsh plugin --profile desktop add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.1.1/dsh-autocad-master-3.1.1.tgz
+# dsh plugin --profile desktop add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.1.2/dsh-autocad-master-3.1.2.tgz
 ```
 
 ### 方式二：手动作为 Skill 目录安装

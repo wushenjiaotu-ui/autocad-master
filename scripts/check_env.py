@@ -163,6 +163,7 @@ def find_all_revit() -> list[dict[str, str]]:
     patterns = [
         "{d}\\Program Files\\Autodesk\\Revit {y}\\Revit.exe",
         "{d}\\Autodesk\\Revit {y}\\Revit.exe",
+        "{d}\\revit\\Revit {y}\\Revit.exe",
         "{d}\\Revit {y}\\Revit.exe",
     ]
     for d in drives:

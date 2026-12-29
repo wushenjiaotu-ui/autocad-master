@@ -111,9 +111,12 @@ def find_revit_dir(explicit: str | None = None) -> Path | None:
             return p.resolve()
 
     reg_dirs = _scan_registry_revit()
-    # Prefer Revit 2016 if multiple exist
+    # Prefer Revit 2016 first, then any supported 2017-2020 install, before falling back to newer versions.
     for d in reg_dirs:
         if "2016" in str(d):
+            return d.resolve()
+    for d in reg_dirs:
+        if any(y in str(d) for y in ("2017", "2018", "2019", "2020")):
             return d.resolve()
     if reg_dirs:
         return reg_dirs[0].resolve()
@@ -125,12 +128,26 @@ def find_revit_dir(explicit: str | None = None) -> Path | None:
             for rel in (
                 f"Program Files\\Autodesk\\Revit {y}",
                 f"Autodesk\\Revit {y}",
+                f"revit\\Revit {y}",
                 f"Revit {y}",
             ):
                 cand = Path(f"{drv}\\{rel}")
                 if (cand / "RevitAPI.dll").is_file():
                     return cand.resolve()
     return None
+
+
+def detect_revit_year(rdir: Path | None) -> str | None:
+    if rdir is None:
+        return None
+    m = re.search(r"\b(20\d\d)\b", str(rdir))
+    return m.group(1) if m else None
+
+
+def resolve_target_year(year_arg: str, rdir: Path | None) -> str:
+    if year_arg and year_arg.lower() != "auto":
+        return str(year_arg)
+    return detect_revit_year(rdir) or "2016"
 
 
 def get_addins_dir(year: str = "2016") -> Path:
@@ -248,16 +265,29 @@ def compile_cs(
 def cmd_check(revit_dir_arg: str | None, year: str) -> dict[str, Any]:
     csc = find_csc()
     rdir = find_revit_dir(revit_dir_arg)
-    addins_dir = get_addins_dir(year)
+    detected_year = detect_revit_year(rdir)
+    resolved_year = resolve_target_year(year, rdir)
+    supported_legacy = (detected_year in ("2016", "2017", "2018", "2019", "2020")) if detected_year else None
+    addins_dir = get_addins_dir(resolved_year)
+    warnings: list[str] = []
+    if detected_year and int(detected_year) >= 2021:
+        warnings.append(
+            f"Detected Revit {detected_year}: legacy C# 5 / DisplayUnitType templates target Revit 2016-2020. "
+            "Revit 2021+ changed unit/Floor APIs (ForgeTypeId, Floor.Create) and Revit 2025+ requires .NET 8."
+        )
     return {
         "ok": bool(csc and rdir),
         "csc_exe": str(csc) if csc else "",
         "revit_dir": str(rdir) if rdir else "",
+        "detected_year": detected_year or "",
+        "target_year": resolved_year,
+        "supported_2016_2020": supported_legacy,
         "revit_api_dll": str(rdir / "RevitAPI.dll") if rdir and (rdir / "RevitAPI.dll").is_file() else "",
         "revit_api_ui_dll": str(rdir / "RevitAPIUI.dll") if rdir and (rdir / "RevitAPIUI.dll").is_file() else "",
         "addins_dir": str(addins_dir),
         "addins_dir_exists": addins_dir.is_dir(),
         "ready_for_offline_compile": bool(csc and rdir),
+        **({"warning": " | ".join(warnings)} if warnings else {}),
     }
 
 
@@ -279,7 +309,8 @@ def cmd_install_addin(
     revit_dir_arg: str | None,
 ) -> dict[str, Any]:
     rdir = find_revit_dir(revit_dir_arg)
-    addins_dir = get_addins_dir(year)
+    resolved_year = resolve_target_year(year, rdir)
+    addins_dir = get_addins_dir(resolved_year)
     bin_dir = addins_dir / f"{ADDIN_PREFIX}_bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
 
@@ -306,11 +337,11 @@ def cmd_install_addin(
             ),
         }
 
-    addin_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"course-design-ai.{target_class}.{year}")).upper()
+    addin_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"course-design-ai.{target_class}.{resolved_year}")).upper()
     e_name = xml_escape(str(name))
     e_dll = xml_escape(str(dll_path))
     e_class = xml_escape(str(target_class))
-    e_year = xml_escape(str(year))
+    e_year = xml_escape(str(resolved_year))
     manifest_xml = f"""<?xml version="1.0" encoding="utf-8"?>
 <RevitAddIns>
   <AddIn Type="Command">
@@ -326,27 +357,33 @@ def cmd_install_addin(
 </RevitAddIns>
 """
     manifest_path = addins_dir / f"{ADDIN_PREFIX}.addin"
-    # Use UTF-8 with BOM (utf-8-sig) so Revit 2016 on Chinese Windows does not misread UTF-8 as GBK.
+    # Use UTF-8 with BOM (utf-8-sig) so Revit 2016-2020 on Chinese Windows does not misread UTF-8 as GBK.
     manifest_path.write_text(manifest_xml, encoding="utf-8-sig")
 
     warnings: list[str] = []
-    if rdir is not None and re.search(r"20\d\d", rdir.name) and str(year) not in rdir.name:
+    detected_year = detect_revit_year(rdir)
+    if detected_year and detected_year != resolved_year:
         warnings.append(
-            f"Detected Revit directory '{rdir}' does not contain target addin year '{year}'. Pass --year to match."
+            f"Detected Revit directory '{rdir}' (year {detected_year}) does not match target addin year '{resolved_year}'. Pass --year to match."
+        )
+    if detected_year and int(detected_year) >= 2021:
+        warnings.append(
+            f"Revit {detected_year} is outside the tested 2016-2020 legacy API scope (ForgeTypeId / Floor.Create / .NET 8)."
         )
     if any(ord(ch) > 127 for ch in str(name)):
         warnings.append(
             "Non-ASCII characters detected in --name; manifest was written with UTF-8 BOM (utf-8-sig), "
-            "but an ASCII --name is recommended if Revit 2016 displays garbled External Tools text."
+            "but an ASCII --name is recommended if Revit displays garbled External Tools text."
         )
 
     return {
         **res,
         "installed": True,
+        "target_year": resolved_year,
         "manifest_path": str(manifest_path),
         "addin_text": name,
         "full_class_name": target_class,
-        "next_step": f"Open (or restart) Revit {year} -> Add-Ins -> External Tools -> '{name}' to run directly.",
+        "next_step": f"Open (or restart) Revit {resolved_year} -> Add-Ins -> External Tools -> '{name}' to run directly.",
         **({"warning": " | ".join(warnings)} if warnings else {}),
     }
 
@@ -379,7 +416,7 @@ def main() -> int:
 
     p_chk = sub.add_parser("check")
     p_chk.add_argument("--revit-dir", default=None)
-    p_chk.add_argument("--year", default="2016")
+    p_chk.add_argument("--year", default="auto", help="Target Revit Addins year (default: auto-detect, fallback 2016)")
 
     p_ver = sub.add_parser("compile-verify")
     p_ver.add_argument("--cs", required=True)
@@ -387,9 +424,9 @@ def main() -> int:
 
     p_ins = sub.add_parser("install-addin")
     p_ins.add_argument("--cs", required=True)
-    p_ins.add_argument("--name", default="CourseDesign一键建模")
+    p_ins.add_argument("--name", default="CourseDesignAI Build")
     p_ins.add_argument("--class", dest="cls_name", default=None)
-    p_ins.add_argument("--year", default="2016")
+    p_ins.add_argument("--year", default="auto", help="Target Revit Addins year (default: auto-detect, fallback 2016)")
     p_ins.add_argument("--revit-dir", default=None)
 
     p_uni = sub.add_parser("uninstall-addin")

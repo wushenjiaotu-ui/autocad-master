@@ -9,8 +9,8 @@ description: 高精度、高确定性的 AutoCAD 2018+/DXF 国标工程制图、
 
 ## 本机环境基准
 - **Python 引擎**：Python 3.11+ 虚拟环境（建议含 `ezdxf`、`shapely`、`anastruct`、`concreteproperties`、`sectionproperties`、`pymupdf`、`scipy`、`numpy`、`matplotlib`、`pillow`、`fonttools`、`python-docx`、`latex2mathml`、`lxml`）
-- **AutoCAD 2018+ 无界面真内核**：`accoreconsole.exe`（自动探测注册表、`PATH`、`env_config.json`、`AUTOCAD_CORE_CONSOLE` / `ACCORE_PATH` 或 `--accore`；支持中英文纸张名 `毫米`/`MM` 自动回退与 `-PLOT` 原生矢量 PDF 打印）
-- **Revit 2016 离线真编译与一键挂载**：Windows 内置 `.NET 4 / C# 5` `csc.exe` + 本机 `RevitAPI.dll` / `RevitAPIUI.dll`（无需 Visual Studio）
+- **AutoCAD 2016–2026 无界面真内核**（`2018`/`2025` 实测）：`accoreconsole.exe`（自动探测注册表、`PATH`、`env_config.json`、`AUTOCAD_CORE_CONSOLE` / `ACCORE_PATH` 或 `--accore`；支持中英文纸张名 `毫米`/`MM` 自动回退与 `-PLOT` 原生矢量 PDF 打印）
+- **Revit 2016–2020 离线真编译与一键挂载**（`2016` 全链路实测、`2020` 真实 `RevitAPI.dll` 离线编译验证通过；`2021+` 暂不适配）：Windows 内置 `.NET 4 / C# 5` `csc.exe` + 本机 `RevitAPI.dll` / `RevitAPIUI.dll`（无需 Visual Studio）
 - **Office / WPS 原生公式转换**：优先使用本机 `MML2OMML.XSL`（支持 `MML2OMML_XSL` 覆盖），无 Office 时自动回退纯 Python `mathml2omml`
 - **工具脚本**：
   - `scripts/check_env.py`（自动探测 Python 依赖、AutoCAD 2016–2026、Revit 2016–2025 与 `MML2OMML.XSL`，可选 `--write-config` 写入本地 `env_config.json`）

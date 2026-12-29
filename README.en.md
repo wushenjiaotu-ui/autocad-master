@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | [English](README.en.md)
 
-**Deterministic AutoCAD 2018+ / DXF engineering drafting, Revit 2016 offline C# 5 compile-verify & addin deployment, GB 50017 steel / GB 50010 RC verification, DRC auditing, and Office/WPS-compatible native Word OMML calculation-book toolkit & DSH Skill Bundle.**
+**Deterministic AutoCAD 2016–2026 / DXF engineering drafting, Revit 2016–2020 offline C# 5 compile-verify & addin deployment, GB 50017 steel / GB 50010 RC verification, DRC auditing, and Office/WPS-compatible native Word OMML calculation-book toolkit & DSH Skill Bundle.**
 
 > Built in **Google Antigravity** with **Gemini 4 Neon**.
 
@@ -18,6 +18,21 @@
 - **Environment Auto-Discovery (`v3.1.0`)**: `scripts/check_env.py` scans Python packages, AutoCAD 2016–2026 (including localized Windows Registry subkeys), Revit 2016–2025, and `MML2OMML.XSL`, optionally saving `env_config.json`.
 - **Native AutoCAD Core Console (`accoreconsole.exe`)**: Headless DXF ↔ DWG conversion, `.scr` batch automation, and native `-PLOT` vector PDF generation with automatic zh-CN `毫米` / en-US `MM` paper-name fallback (supports `env_config.json`, `AUTOCAD_CORE_CONSOLE`, `ACCORE_PATH`, `--accore`, Registry, and drive auto-discovery).
 - **Editable Word Equations (OMML, Office & WPS)**: Converts LaTeX expressions via `MML2OMML.XSL` when Microsoft Office is installed, or falls back to pure-Python `mathml2omml` on Office-free / WPS systems.
+
+## Compatibility Matrix
+
+| Tool | Supported Range | Verified | Notes |
+| :--- | :--- | :--- | :--- |
+| **AutoCAD** | **`2016–2026`** | **`2018`, `2025` hardware-tested** | Pure `.dxf` / DRC / render / OMML require no AutoCAD. Bilingual `毫米`/`MM` PDF fallback. Use `--version 2013` when linking DWG into Revit `2016–2017`. |
+| **Revit** | **`2016–2020`** | **`2016` end-to-end; `2020` real `RevitAPI.dll` offline compile verified** | Uses built-in `.NET 4 / C# 5` `csc.exe` + legacy `DisplayUnitType` / `NewFloor` APIs. `install-addin --year auto` detects the target version. |
+| **Revit `2021+`** | **Not supported yet** | — | `2021+` switched to `ForgeTypeId`/`UnitTypeId`, `2022+` to `Floor.Create`, and `2025+` to `.NET 8` (incompatible with built-in `.NET 4 csc.exe`). |
+| **Word / WPS** | Office 2015/2016+ / WPS | Office `MML2OMML.XSL` verified | Falls back to pure-Python `mathml2omml` when Office is absent. |
+
+## What's New & Fixed in v3.1.2
+
+- Updated compatibility scope to **AutoCAD `2016–2026`** (`2018`/`2025` tested) and **Revit `2016–2020`** (`2016` end-to-end + `2020` real `RevitAPI.dll` compile-verify & full API-surface compile passed; `2021+` explicitly out of scope).
+- `revit2016_bridge.py`: added `--year auto` target year inference, prioritized `2016–2020` installs over newer versions, added `X:\revit\Revit YYYY\` disk discovery, switched default addin name to ASCII `CourseDesignAI Build`, and warned on `2021+` installs.
+- `check_env.py`: added `X:\revit\Revit YYYY\Revit.exe` discovery pattern.
 
 ## What's New & Fixed in v3.1.1
 
@@ -79,13 +94,13 @@ This repository is also a **zero-dependency DeepSeek Harness (DSH) Skill Bundle 
 
 ```bash
 # Install the pre-packed GitHub Release tarball
-dsh plugin add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.1.1/dsh-autocad-master-3.1.1.tgz
+dsh plugin add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.1.2/dsh-autocad-master-3.1.2.tgz
 
 # Or install directly from GitHub
 dsh plugin add github:wushenjiaotu-ui/autocad-master
 
 # For the desktop profile specifically:
-# dsh plugin --profile desktop add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.1.1/dsh-autocad-master-3.1.1.tgz
+# dsh plugin --profile desktop add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.1.2/dsh-autocad-master-3.1.2.tgz
 ```
 
 ### Option 2: Manual Skill Directory

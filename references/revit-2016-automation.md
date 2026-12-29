@@ -1,6 +1,7 @@
-# Revit 2016 参数化建模与 CAD 联动实战指南
+# Revit 2016–2020 参数化建模与 CAD 联动实战指南
 
-本指南专为 **Autodesk Revit 2016（.NET Framework 4.5.2）** 编写，核心原则是**诚实避坑、零闪退、一次跑通**。
+本指南覆盖 **Autodesk Revit 2016–2020（.NET Framework 4.x / C# 5 / `DisplayUnitType` 旧单位 API）**，核心原则是**诚实避坑、零闪退、一次跑通**。
+> 实测状态：Revit `2016` 已完成离线编译 + 挂载 + 启动建模全链路实测；Revit `2020` 已通过真实 `RevitAPI.dll` 离线烟雾与全 API 切面编译（0 错误）。Revit `2021+`（`ForgeTypeId` / `Floor.Create` / `.NET 8`）暂不在本指南适配范围内。
 
 ---
 
