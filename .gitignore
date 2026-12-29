@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Temporary / local outputs
+tmp/
+*.bak
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+
+# Credentials / local configs
+.env
+*.pem
+*.key

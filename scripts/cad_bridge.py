@@ -1,0 +1,1107 @@
+#!/usr/bin/env python3
+"""cad_bridge.py — High-precision deterministic CAD bridge for AutoCAD 2025 + ezdxf.
+
+Subcommands:
+  new-gb   Create a GB/T standard DXF template (mech or arch/structural layers, CJK typeface metadata, border, title block)
+  inspect  Audit DXF or DWG geometry, DXF integrity, CJK style mapping, fake dimension overrides, near-miss gaps,
+           self-intersections, text collisions, and Paper Space viewport scales
+  convert  Convert DXF <-> DWG using native AutoCAD 2025 accoreconsole.exe
+  plot-pdf Plot DXF/DWG to true vector PDF via native AutoCAD 2025 -PLOT (and optional PNG via pymupdf)
+  run-scr  Execute a .scr (or AutoLISP-calling) script on a DWG/DXF inside accoreconsole.exe
+  render   Render Model or Paper Space layout of DXF/DWG to crisp PNG preview (CleanCJKBackend)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import shutil
+import subprocess
+import tempfile
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+import ezdxf
+from ezdxf import units
+from ezdxf.addons.drawing import Frontend, RenderContext
+from ezdxf.addons.drawing.matplotlib import MatplotlibBackend, to_matplotlib_path
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from matplotlib import font_manager
+from matplotlib.patches import PathPatch
+from shapely.geometry import LineString, box as shapely_box
+from shapely.strtree import STRtree
+
+ACCORE_CANDIDATES = [
+    Path(p) for p in [os.environ.get("AUTOCAD_CORE_CONSOLE", "")] if p
+] + [
+    Path(rf"{drv}:\Program Files\Autodesk\AutoCAD {yr}\accoreconsole.exe")
+    for drv in ("C", "D", "E")
+    for yr in ("2026", "2025", "2024", "2023", "2022")
+] + [
+    Path(rf"{drv}:\CAD{yr}\AutoCAD {yr}\accoreconsole.exe")
+    for drv in ("C", "D", "E")
+    for yr in ("2026", "2025", "2024")
+]
+
+# AutoCAD DWG To PDF.pc3 ISO full-bleed paper names (zh-CN AutoCAD 2025 uses "毫米")
+PDF_PAPER_NAMES: dict[str, tuple[str, str]] = {
+    "A4L": ("ISO full bleed A4 (297.00 x 210.00 毫米)", "L"),
+    "A4P": ("ISO full bleed A4 (210.00 x 297.00 毫米)", "P"),
+    "A3L": ("ISO full bleed A3 (420.00 x 297.00 毫米)", "L"),
+    "A2L": ("ISO full bleed A2 (594.00 x 420.00 毫米)", "L"),
+    "A1L": ("ISO full bleed A1 (841.00 x 594.00 毫米)", "L"),
+}
+
+SHEETS: dict[str, tuple[float, float, float, float]] = {
+    # code: (width, height, left_margin_a, other_margin_c)
+    "A4L": (297.0, 210.0, 25.0, 5.0),
+    "A4P": (210.0, 297.0, 25.0, 5.0),
+    "A3L": (420.0, 297.0, 25.0, 5.0),
+    "A2L": (594.0, 420.0, 25.0, 10.0),
+    "A1L": (841.0, 594.0, 25.0, 10.0),
+}
+
+# GB/T 17450 / 4457.4 mechanical preset
+GB_LAYERS_MECH: list[tuple[str, int, str, int]] = [
+    ("粗实线", 7, "CONTINUOUS", 50),
+    ("细实线", 4, "CONTINUOUS", 25),
+    ("虚线", 2, "HIDDEN", 25),
+    ("中心线", 1, "CENTER", 18),
+    ("双点画线", 6, "PHANTOM", 18),
+    ("剖面线", 8, "CONTINUOUS", 18),
+    ("尺寸标注", 3, "CONTINUOUS", 25),
+    ("文字", 7, "CONTINUOUS", 25),
+    ("图框标题栏", 7, "CONTINUOUS", 50),
+]
+
+# GB/T 50001 / 50105 architectural & structural drafting preset
+GB_LAYERS_STRUCT: list[tuple[str, int, str, int]] = [
+    ("轴线", 1, "CENTER", 13),
+    ("结构轮廓_粗", 7, "CONTINUOUS", 50),
+    ("结构轮廓_中", 4, "CONTINUOUS", 35),
+    ("结构细线", 8, "CONTINUOUS", 18),
+    ("虚线_不可见", 2, "HIDDEN", 25),
+    ("主筋_粗", 1, "CONTINUOUS", 70),
+    ("箍筋_分布筋", 6, "CONTINUOUS", 35),
+    ("焊缝_符号", 5, "CONTINUOUS", 25),
+    ("剖面填充", 8, "CONTINUOUS", 13),
+    ("尺寸标注", 3, "CONTINUOUS", 18),
+    ("文字说明", 7, "CONTINUOUS", 18),
+    ("图框标题栏", 7, "CONTINUOUS", 50),
+    ("视口_不打印", 9, "CONTINUOUS", 9),
+]
+
+VERSION_MAP = {
+    "2018": "2018",
+    "2013": "2013",
+    "2010": "2010",
+    "2007": "2007",
+    "2004": "2004",
+    "2000": "2000",
+}
+
+
+def _get_tmp_root() -> Path:
+    raw = os.environ.get("CAD_TMP_DIR", "").strip()
+    root = Path(raw) if raw else (Path(tempfile.gettempdir()) / "autocad-master-tmp")
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _find_accore(explicit: str | None = None) -> Path:
+    if explicit:
+        p = Path(explicit)
+        if p.is_file():
+            return p
+        raise FileNotFoundError(f"accoreconsole.exe not found at: {p}")
+    for cand in ACCORE_CANDIDATES:
+        if cand.is_file():
+            return cand
+    found = shutil.which("accoreconsole.exe") or shutil.which("accoreconsole")
+    if found:
+        return Path(found)
+    raise FileNotFoundError(
+        "AutoCAD accoreconsole.exe not found. Pass --accore PATH or set AUTOCAD_CORE_CONSOLE."
+    )
+
+
+def _decode_console(data: bytes) -> str:
+    if not data:
+        return ""
+    if b"\x00" in data[:200]:
+        try:
+            return data.decode("utf-16-le", errors="replace").replace("\x00", "")
+        except Exception:
+            pass
+    for enc in ("utf-8", "gbk", "cp936", "latin-1"):
+        try:
+            return data.decode(enc)
+        except Exception:
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
+def _run_accore_script(input_file: Path, script_text: str, *, accore: Path, timeout: int = 90) -> dict[str, Any]:
+    tmp_root = _get_tmp_root()
+    with tempfile.TemporaryDirectory(dir=str(tmp_root)) as td:
+        scr_path = Path(td) / "job.scr"
+        encoded = script_text.replace("\r\n", "\n").replace("\n", "\r\n")
+        try:
+            raw_bytes = encoded.encode("gbk")
+        except UnicodeEncodeError:
+            raw_bytes = encoded.encode("utf-8")
+        scr_path.write_bytes(raw_bytes)
+
+        cmd = [str(accore), "/i", str(input_file), "/s", str(scr_path), "/l", "zh-CN"]
+        env = dict(os.environ)
+        env["TEMP"] = str(tmp_root)
+        env["TMP"] = str(tmp_root)
+        proc = subprocess.run(cmd, capture_output=True, timeout=timeout, env=env)
+        stdout_txt = _decode_console(proc.stdout)
+        stderr_txt = _decode_console(proc.stderr)
+        return {
+            "returncode": proc.returncode,
+            "cmd": cmd,
+            "stdout_tail": "\n".join(stdout_txt.splitlines()[-30:]),
+            "stderr_tail": "\n".join(stderr_txt.splitlines()[-20:]),
+        }
+
+
+def _convert_file(in_path: Path, out_path: Path, *, version: str = "2018", accore: Path | None = None) -> dict[str, Any]:
+    in_path = in_path.resolve()
+    out_path = out_path.resolve()
+    if not in_path.is_file():
+        raise FileNotFoundError(f"Input file not found: {in_path}")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if out_path.exists():
+        out_path.unlink()
+
+    accore_bin = _find_accore(str(accore) if accore else None)
+    ext = out_path.suffix.lower()
+    ver = VERSION_MAP.get(str(version), "2018")
+    out_str = str(out_path)
+
+    if ext == ".dwg":
+        scr = f"_FILEDIA 0\n_SAVEAS {ver}\n\"{out_str}\"\n_QUIT Y\n"
+    elif ext == ".dxf":
+        scr = f"_FILEDIA 0\n_DXFOUT\n\"{out_str}\"\nV\n{ver}\n16\n_QUIT Y\n"
+    else:
+        raise ValueError(f"Unsupported output extension '{ext}' (use .dwg or .dxf)")
+
+    res = _run_accore_script(in_path, scr, accore=accore_bin)
+    ok = out_path.is_file() and out_path.stat().st_size > 0
+    return {
+        "ok": ok,
+        "input": str(in_path),
+        "output": str(out_path),
+        "size_bytes": out_path.stat().st_size if ok else 0,
+        "version": ver,
+        **res,
+    }
+
+
+def _ensure_linetypes(doc: ezdxf.document.Drawing) -> None:
+    patterns = {
+        "HIDDEN": ("Hidden _ _ _ _", [6.0, 4.0, -2.0]),
+        "CENTER": ("Center ____ _ ____ _", [16.0, 10.0, -2.0, 2.0, -2.0]),
+        "PHANTOM": ("Phantom ______ _ _", [22.0, 12.0, -2.0, 2.0, -2.0, 2.0, -2.0]),
+    }
+    for name, (desc, pat) in patterns.items():
+        if name not in doc.linetypes:
+            doc.linetypes.add(name=name, pattern=pat, description=desc)
+
+
+def _configure_cjk_style(doc: ezdxf.document.Drawing, style_name: str, font_file: str = "simsun.ttc") -> None:
+    """Create/update a TrueType CJK text style with explicit extended font family metadata for native AutoCAD."""
+    style = doc.styles.get(style_name) if style_name in doc.styles else doc.styles.new(style_name)
+    style.dxf.font = font_file
+    style.dxf.bigfont = ""
+    candidates = [
+        Path(r"C:\Windows\Fonts") / font_file,
+        Path(r"C:\Windows\Fonts\simsun.ttc"),
+        Path(r"C:\Windows\Fonts\msyh.ttc"),
+        Path(r"C:\Windows\Fonts\simhei.ttf"),
+    ]
+    font_path = next((p for p in candidates if p.is_file()), None)
+    if font_path is not None:
+        style.dxf.font = font_path.name
+        try:
+            from fontTools.ttLib import TTFont
+            with TTFont(str(font_path), fontNumber=0) as face:
+                family = face["name"].getDebugName(1)
+            if family:
+                style.set_extended_font_data(family)
+        except Exception:
+            pass
+
+
+def create_gb_doc(
+    *,
+    sheet: str = "A4L",
+    std: str = "mech",
+    scale: float = 1.0,
+    title: str = "未命名工程图",
+    dwg_no: str = "GB-001",
+    material: str = "-",
+    designer: str = "AutoCAD Master",
+    date_str: str = "2026-12-28",
+) -> tuple[ezdxf.document.Drawing, dict[str, Any]]:
+    sheet_key = sheet.upper()
+    if sheet_key not in SHEETS:
+        raise ValueError(f"Unknown sheet '{sheet_key}'. Choose from: {', '.join(SHEETS)}")
+
+    doc = ezdxf.new("R2018", setup=False)
+    doc.units = units.MM
+    doc.header["$INSUNITS"] = 4  # mm
+    doc.header["$MEASUREMENT"] = 1  # metric
+    doc.header["$LTSCALE"] = scale
+    _ensure_linetypes(doc)
+
+    layers = GB_LAYERS_STRUCT if std == "struct" else GB_LAYERS_MECH
+    for name, color, lt, lw in layers:
+        if name not in doc.layers:
+            lyr = doc.layers.add(name=name, color=color, linetype=lt, lineweight=lw)
+            if name == "视口_不打印":
+                lyr.dxf.plot = 0
+
+    _configure_cjk_style(doc, "GB_TEXT", "simsun.ttc")
+    if "GB_DIM" not in doc.dimstyles:
+        doc.dimstyles.new(
+            "GB_DIM",
+            dxfattribs={
+                "dimtxt": 3.5 * scale,
+                "dimasz": 2.5 * scale,
+                "dimexe": 2.0 * scale,
+                "dimexo": 1.0 * scale,
+                "dimgap": 0.8 * scale,
+                "dimtad": 1,
+                "dimtih": 0,
+                "dimtoh": 0,
+                "dimdec": 0 if std == "struct" else 2,
+                "dimzin": 8,
+                "dimtxsty": "GB_TEXT",
+                "dimclrd": 3,
+                "dimclre": 3,
+                "dimclrt": 7,
+            },
+        )
+
+    w_raw, h_raw, a_raw, c_raw = SHEETS[sheet_key]
+    W, H, A, C = w_raw * scale, h_raw * scale, a_raw * scale, c_raw * scale
+    msp = doc.modelspace()
+
+    thin_lyr = "结构细线" if std == "struct" else "细实线"
+    txt_lyr = "文字说明" if std == "struct" else "文字"
+
+    msp.add_lwpolyline([(0, 0), (W, 0), (W, H), (0, H)], close=True, dxfattribs={"layer": thin_lyr})
+    fx0, fy0, fx1, fy1 = A, C, W - C, H - C
+    msp.add_lwpolyline([(fx0, fy0), (fx1, fy0), (fx1, fy1), (fx0, fy1)], close=True, dxfattribs={"layer": "图框标题栏", "lineweight": 70})
+
+    tb_w = min(140.0 * scale, (fx1 - fx0) * 0.65)
+    tb_h = 32.0 * scale
+    tx0, ty0 = fx1 - tb_w, fy0
+    tx1, ty1 = fx1, fy0 + tb_h
+    msp.add_lwpolyline([(tx0, ty0), (tx1, ty0), (tx1, ty1), (tx0, ty1)], close=True, dxfattribs={"layer": "图框标题栏", "lineweight": 50})
+
+    mid_x = tx0 + tb_w * 0.56
+    r1 = ty0 + tb_h * 0.34
+    r2 = ty0 + tb_h * 0.67
+    msp.add_line((mid_x, ty0), (mid_x, ty1), dxfattribs={"layer": thin_lyr})
+    msp.add_line((tx0, r1), (tx1, r1), dxfattribs={"layer": thin_lyr})
+    msp.add_line((tx0, r2), (tx1, r2), dxfattribs={"layer": thin_lyr})
+    col_x = tx0 + tb_w * 0.24
+    msp.add_line((col_x, ty0), (col_x, r2), dxfattribs={"layer": thin_lyr})
+    sub_x = mid_x + (tx1 - mid_x) * 0.45
+    msp.add_line((sub_x, ty0), (sub_x, ty1), dxfattribs={"layer": thin_lyr})
+
+    def add_label(text: str, x: float, y: float, h: float, align: str = "MIDDLE_CENTER") -> None:
+        from ezdxf.enums import TextEntityAlignment
+        t = msp.add_text(text, height=h, dxfattribs={"layer": txt_lyr, "style": "GB_TEXT"})
+        t.set_placement((x, y), align=getattr(TextEntityAlignment, align))
+
+    th_s = 2.6 * scale
+    th_m = 3.5 * scale
+    th_l = 4.5 * scale
+    add_label(title, (tx0 + mid_x) / 2, (r2 + ty1) / 2, th_l)
+    add_label("图号", (tx0 + col_x) / 2, (r1 + r2) / 2, th_s)
+    add_label(dwg_no, (col_x + mid_x) / 2, (r1 + r2) / 2, th_m)
+    add_label("材料", (tx0 + col_x) / 2, (ty0 + r1) / 2, th_s)
+    add_label(material, (col_x + mid_x) / 2, (ty0 + r1) / 2, th_m)
+
+    add_label("设计", (mid_x + sub_x) / 2, (r2 + ty1) / 2, th_s)
+    add_label(designer, (sub_x + tx1) / 2, (r2 + ty1) / 2, th_s)
+    add_label("比例", (mid_x + sub_x) / 2, (r1 + r2) / 2, th_s)
+    scale_label = f"1:{int(scale)}" if scale >= 1 and float(scale).is_integer() else f"{round(1 / scale, 2)}:1"
+    add_label(scale_label, (sub_x + tx1) / 2, (r1 + r2) / 2, th_m)
+    add_label("日期", (mid_x + sub_x) / 2, (ty0 + r1) / 2, th_s)
+    add_label(date_str, (sub_x + tx1) / 2, (ty0 + r1) / 2, th_s)
+
+    meta = {
+        "sheet": sheet_key,
+        "std": std,
+        "scale": scale,
+        "paper_box": [0, 0, W, H],
+        "frame_box": [fx0, fy0, fx1, fy1],
+        "title_block_box": [tx0, ty0, tx1, ty1],
+        "draw_zone_center": [(fx0 + fx1) / 2, (fy0 + tb_h + fy1) / 2],
+        "draw_zone_box": [fx0, fy0 + tb_h, fx1, fy1],
+    }
+    return doc, meta
+
+
+def _round_pt(pt: tuple[float, float], prec: int = 4) -> tuple[float, float]:
+    return (round(float(pt[0]), prec), round(float(pt[1]), prec))
+
+
+def _approx_text_box(entity: Any) -> tuple[float, float, float, float] | None:
+    """Lightweight axis-aligned bounding box estimator for TEXT/MTEXT collision screening."""
+    try:
+        dt = entity.dxftype()
+        if dt == "TEXT":
+            txt = entity.dxf.text or ""
+            h = float(entity.dxf.height)
+            ins = entity.dxf.get("align_point", entity.dxf.insert) if entity.dxf.halign or entity.dxf.valign else entity.dxf.insert
+            x, y = float(ins.x), float(ins.y)
+            rot = float(entity.dxf.get("rotation", 0.0))
+            if abs(rot % 180.0) > 5.0:
+                return None
+            # Estimate rendered width: CJK char ≈ 1.0*h, ASCII ≈ 0.58*h
+            w = sum(1.0 if ord(ch) > 127 else 0.58 for ch in txt) * h * float(entity.dxf.get("width", 1.0))
+            if w <= 0 or h <= 0:
+                return None
+            ha = int(entity.dxf.get("halign", 0))
+            va = int(entity.dxf.get("valign", 0))
+            x0 = x - w / 2 if ha in (1, 4) else (x - w if ha == 2 else x)
+            y0 = y - h / 2 if va == 2 or ha == 4 else (y - h if va == 3 else y)
+            return (x0, y0, x0 + w, y0 + h)
+        elif dt == "MTEXT":
+            txt = entity.plain_text() or ""
+            if not txt.strip():
+                return None
+            lines = txt.splitlines()
+            h = float(entity.dxf.char_height)
+            max_line_w = max(sum(1.0 if ord(ch) > 127 else 0.58 for ch in ln) for ln in lines) * h
+            total_h = max(h, len(lines) * h * 1.45)
+            ins = entity.dxf.insert
+            x, y = float(ins.x), float(ins.y)
+            ap = int(entity.dxf.get("attachment_point", 1))
+            if ap in (1, 4, 7):
+                x0 = x
+            elif ap in (2, 5, 8):
+                x0 = x - max_line_w / 2
+            else:
+                x0 = x - max_line_w
+            if ap in (1, 2, 3):
+                y0 = y - total_h
+            elif ap in (4, 5, 6):
+                y0 = y - total_h / 2
+            else:
+                y0 = y
+            return (x0, y0, x0 + max_line_w, y0 + total_h)
+    except Exception:
+        return None
+    return None
+
+
+def _box_overlap(a: tuple[float, float, float, float], b: tuple[float, float, float, float], pad: float = 0.0) -> bool:
+    return (a[0] + pad < b[2] - pad) and (a[2] - pad > b[0] + pad) and (a[1] + pad < b[3] - pad) and (a[3] - pad > b[1] + pad)
+
+
+def inspect_drawing(
+    in_path: Path,
+    accore: Path | None = None,
+    *,
+    near_miss_tol: float = 0.5,
+    dim_override_tol: float = 0.01,
+    skip_text_overlap: bool = False,
+) -> dict[str, Any]:
+    in_path = in_path.resolve()
+    if not in_path.is_file():
+        raise FileNotFoundError(f"File not found: {in_path}")
+
+    converted_tmp = None
+    dxf_path = in_path
+    if in_path.suffix.lower() == ".dwg":
+        tmp_dir = _get_tmp_root()
+        converted_tmp = tmp_dir / f"inspect_{in_path.stem}.dxf"
+        conv = _convert_file(in_path, converted_tmp, version="2018", accore=accore)
+        if not conv["ok"]:
+            return {"ok": False, "error": "Failed to convert DWG to DXF via accoreconsole", "convert": conv}
+        dxf_path = converted_tmp
+
+    try:
+        doc = ezdxf.readfile(str(dxf_path))
+    finally:
+        if converted_tmp and converted_tmp.exists():
+            converted_tmp.unlink(missing_ok=True)
+
+    auditor = doc.audit()
+    msp = doc.modelspace()
+    entity_counts: Counter[str] = Counter()
+    layer_counts: Counter[str] = Counter()
+    zero_len: list[dict[str, Any]] = []
+    seen_lines: dict[Any, str] = {}
+    dup_lines: list[dict[str, Any]] = []
+    unclosed_near: list[dict[str, Any]] = []
+    self_intersections: list[dict[str, Any]] = []
+    dim_override_mismatches: list[dict[str, Any]] = []
+    formatted_dim_overrides: list[dict[str, Any]] = []
+    text_issues: list[dict[str, Any]] = []
+    endpoints: list[tuple[float, float, str, str]] = []
+    text_boxes: list[tuple[str, str, tuple[float, float, float, float]]] = []
+    collision_lines: list[tuple[str, str, LineString]] = []
+    min_x, min_y = math.inf, math.inf
+    max_x, max_y = -math.inf, -math.inf
+
+    def expand_pt(x: float, y: float) -> None:
+        nonlocal min_x, min_y, max_x, max_y
+        if math.isfinite(x) and math.isfinite(y):
+            min_x = min(min_x, x)
+            min_y = min(min_y, y)
+            max_x = max(max_x, x)
+            max_y = max(max_y, y)
+
+    for e in msp:
+        dxftype = e.dxftype()
+        handle = e.dxf.handle
+        entity_counts[dxftype] += 1
+        layer = e.dxf.layer if e.dxf.hasattr("layer") else "0"
+        layer_counts[layer] += 1
+
+        if dxftype == "LINE":
+            s = (float(e.dxf.start.x), float(e.dxf.start.y))
+            t = (float(e.dxf.end.x), float(e.dxf.end.y))
+            if not all(math.isfinite(v) for v in (*s, *t)):
+                zero_len.append({"handle": handle, "layer": layer, "kind": "nonfinite"})
+                continue
+            expand_pt(*s)
+            expand_pt(*t)
+            dist = math.hypot(t[0] - s[0], t[1] - s[1])
+            if dist < 1e-5:
+                zero_len.append({"handle": handle, "layer": layer, "at": list(_round_pt(s))})
+                continue
+            p1, p2 = sorted([_round_pt(s, 4), _round_pt(t, 4)])
+            key = (layer, p1, p2)
+            if key in seen_lines:
+                dup_lines.append({"handles": [seen_lines[key], handle], "layer": layer, "p1": list(p1), "p2": list(p2)})
+            else:
+                seen_lines[key] = handle
+            if layer not in ("中心线", "轴线", "尺寸标注", "剖面线", "剖面填充"):
+                endpoints.append((s[0], s[1], handle, layer))
+                endpoints.append((t[0], t[1], handle, layer))
+            if layer not in ("图框标题栏", "剖面线", "剖面填充", "视口_不打印"):
+                collision_lines.append((handle, layer, LineString([s, t])))
+
+        elif dxftype == "LWPOLYLINE":
+            raw_pts = list(e.get_points("xyseb"))
+            pts = [(float(p[0]), float(p[1])) for p in raw_pts]
+            for px, py in pts:
+                expand_pt(px, py)
+            if len(pts) >= 3 and not e.closed:
+                gap = math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1])
+                if gap <= 0.05:
+                    unclosed_near.append({"handle": handle, "layer": layer, "gap_mm": round(gap, 5), "start": list(_round_pt(pts[0]))})
+            if len(pts) >= 2 and not any(abs(p[4]) > 1e-9 for p in raw_pts):
+                check_pts = pts + ([pts[0]] if e.closed else [])
+                # Drop consecutive duplicate vertices before checking simplicity
+                cleaned = [check_pts[0]]
+                for p in check_pts[1:]:
+                    if math.hypot(p[0] - cleaned[-1][0], p[1] - cleaned[-1][1]) > 1e-6:
+                        cleaned.append(p)
+                if len(cleaned) >= 4:
+                    if not LineString(cleaned).is_simple:
+                        self_intersections.append({"handle": handle, "layer": layer})
+
+        elif dxftype in ("CIRCLE", "ARC"):
+            cx, cy = float(e.dxf.center.x), float(e.dxf.center.y)
+            r = float(e.dxf.radius)
+            expand_pt(cx - r, cy - r)
+            expand_pt(cx + r, cy + r)
+
+        elif dxftype == "DIMENSION":
+            try:
+                measured = e.get_measurement()
+                override_raw = str(e.dxf.get("text", "")).strip()
+                if override_raw not in ("", "<>"):
+                    if isinstance(measured, (int, float)):
+                        dim_ovr = e.override()
+                        factor = float(dim_ovr.get("dimlfac", 1.0) or 1.0)
+                        effective = abs(factor) if e.dimtype in (0, 1) and factor != 0 else 1.0
+                        expected = measured * effective
+                        try:
+                            val = float(override_raw)
+                            if abs(val - expected) > dim_override_tol:
+                                dim_override_mismatches.append({
+                                    "handle": handle,
+                                    "layer": layer,
+                                    "text_override": override_raw,
+                                    "measured_effective": round(expected, 4),
+                                    "dimlfac": factor,
+                                })
+                        except ValueError:
+                            formatted_dim_overrides.append({
+                                "handle": handle,
+                                "text": override_raw,
+                                "measured": round(float(measured), 3),
+                            })
+            except Exception as exc:
+                formatted_dim_overrides.append({"handle": handle, "error": str(exc)})
+
+        elif dxftype in ("TEXT", "MTEXT"):
+            try:
+                ins = e.dxf.insert
+                expand_pt(float(ins.x), float(ins.y))
+            except Exception:
+                pass
+            if not skip_text_overlap:
+                tb = _approx_text_box(e)
+                if tb is not None:
+                    txt_val = e.plain_text() if dxftype == "MTEXT" else (e.dxf.text or "")
+                    if txt_val.strip():
+                        text_boxes.append((handle, txt_val.strip()[:24], tb))
+
+    # Text style / glyph loss scan across entire entity DB (layouts + blocks)
+    for ent in doc.entitydb.values():
+        if not ent.is_alive or ent.dxftype() not in ("TEXT", "MTEXT", "ATTRIB", "ATTDEF"):
+            continue
+        val = ent.plain_text() if ent.dxftype() == "MTEXT" else (ent.dxf.text or "")
+        if "\ufffd" in val or "??" in val:
+            text_issues.append({"kind": "suspect_text_loss", "handle": ent.dxf.handle, "sample": val[:30]})
+        if any("\u3400" <= ch <= "\u9fff" for ch in val):
+            st_name = ent.dxf.style
+            if st_name not in doc.styles:
+                text_issues.append({"kind": "missing_text_style", "handle": ent.dxf.handle, "style": st_name})
+            else:
+                st = doc.styles.get(st_name)
+                if st.dxf.font.lower().endswith((".ttf", ".ttc")) and not st.get_extended_font_data()[0]:
+                    text_issues.append({"kind": "cjk_typeface_missing", "handle": ent.dxf.handle, "style": st_name})
+
+    # Near-miss endpoint gaps (between 1e-4 mm and near_miss_tol mm on structural/outline lines)
+    near_miss_gaps: list[dict[str, Any]] = []
+    if len(endpoints) <= 2500:
+        for i in range(len(endpoints)):
+            x1, y1, h1, l1 = endpoints[i]
+            for j in range(i + 1, len(endpoints)):
+                if h1 == endpoints[j][2]:
+                    continue
+                x2, y2, h2, l2 = endpoints[j]
+                dx = abs(x1 - x2)
+                if dx > near_miss_tol:
+                    continue
+                dy = abs(y1 - y2)
+                if dy > near_miss_tol:
+                    continue
+                d = math.hypot(dx, dy)
+                if 1e-4 < d <= near_miss_tol:
+                    near_miss_gaps.append({
+                        "handles": [h1, h2],
+                        "layers": [l1, l2],
+                        "gap_mm": round(d, 5),
+                        "at": list(_round_pt(((x1 + x2) / 2, (y1 + y2) / 2), 3)),
+                    })
+                    if len(near_miss_gaps) >= 30:
+                        break
+            if len(near_miss_gaps) >= 30:
+                break
+
+    # Approximate text bounding-box overlap check
+    text_overlaps: list[dict[str, Any]] = []
+    if not skip_text_overlap and len(text_boxes) <= 600:
+        for i in range(len(text_boxes)):
+            h1, t1, b1 = text_boxes[i]
+            for j in range(i + 1, len(text_boxes)):
+                h2, t2, b2 = text_boxes[j]
+                min_h = min(b1[3] - b1[1], b2[3] - b2[1])
+                if _box_overlap(b1, b2, pad=min_h * 0.08):
+                    text_overlaps.append({"handles": [h1, h2], "texts": [t1, t2]})
+                    if len(text_overlaps) >= 30:
+                        break
+            if len(text_overlaps) >= 30:
+                break
+
+    # STRtree text-vs-line collision screening (catches labels crossing truss bars, leader lines, or dim extensions)
+    text_line_collisions: list[dict[str, Any]] = []
+    if not skip_text_overlap and text_boxes and collision_lines and len(collision_lines) <= 5000:
+        line_geoms = [ln for _, _, ln in collision_lines]
+        tree = STRtree(line_geoms)
+        for h_txt, txt_val, (x0, y0, x1, y1) in text_boxes:
+            tb_h = max(y1 - y0, 0.1)
+            shrink = tb_h * 0.10
+            if (x1 - x0) <= 2 * shrink or (y1 - y0) <= 2 * shrink:
+                core = shapely_box(x0, y0, x1, y1)
+            else:
+                core = shapely_box(x0 + shrink, y0 + shrink, x1 - shrink, y1 - shrink)
+            hit_idxs = tree.query(core, predicate="intersects")
+            for idx in hit_idxs:
+                hl, lyr, ln = collision_lines[int(idx)]
+                inter = core.intersection(ln)
+                if not inter.is_empty and getattr(inter, "length", 0.0) > tb_h * 0.18:
+                    text_line_collisions.append({
+                        "text_handle": h_txt,
+                        "text": txt_val,
+                        "line_handle": hl,
+                        "line_layer": lyr,
+                        "overlap_len": round(float(inter.length), 2),
+                    })
+                    if len(text_line_collisions) >= 40:
+                        break
+            if len(text_line_collisions) >= 40:
+                break
+
+    # Paper Space viewport scale report (critical for multi-scale A3 sheets: 1:600/1:100/1:50/1:20/1:10/1:5)
+    viewport_scales: list[dict[str, Any]] = []
+    for lyt in doc.layouts:
+        if lyt.name.lower() == "model":
+            continue
+        for vp in lyt.query("VIEWPORT"):
+            try:
+                if vp.dxf.id == 1:
+                    continue  # overall paperspace viewport
+                ps_h = float(vp.dxf.height)
+                ms_h = float(vp.dxf.view_height)
+                ratio = (ps_h / ms_h) if ms_h > 0 else 0.0
+                inv_scale = (1.0 / ratio) if ratio > 0 else None
+                viewport_scales.append({
+                    "layout": lyt.name,
+                    "handle": vp.dxf.handle,
+                    "scale_ratio": round(ratio, 6),
+                    "nominal_scale": f"1:{round(inv_scale, 2)}" if inv_scale else "invalid",
+                })
+            except Exception:
+                pass
+
+    styles = [
+        {"name": s.dxf.name, "font": s.dxf.font, "extended_family": s.get_extended_font_data()[0] or ""}
+        for s in doc.styles
+    ]
+    bbox = None
+    if math.isfinite(min_x):
+        bbox = {
+            "min": [round(min_x, 3), round(min_y, 3)],
+            "max": [round(max_x, 3), round(max_y, 3)],
+            "width": round(max_x - min_x, 3),
+            "height": round(max_y - min_y, 3),
+        }
+
+    units_code = int(doc.header.get("$INSUNITS", 0))
+    all_clean = (
+        len(zero_len) == 0
+        and len(dup_lines) == 0
+        and len(unclosed_near) == 0
+        and len(self_intersections) == 0
+        and len(dim_override_mismatches) == 0
+        and len(auditor.errors) == 0
+    )
+    warnings_count = (
+        len(near_miss_gaps)
+        + len(text_overlaps)
+        + len(text_line_collisions)
+        + len(text_issues)
+        + len(auditor.fixes)
+    )
+
+    return {
+        "ok": True,
+        "file": str(in_path),
+        "dxf_version": doc.dxfversion,
+        "units_code": units_code,
+        "units_mm_ok": units_code == 4,
+        "total_entities": sum(entity_counts.values()),
+        "entity_counts": dict(entity_counts.most_common()),
+        "layer_counts": dict(layer_counts.most_common()),
+        "text_styles": styles,
+        "viewport_scales": viewport_scales,
+        "bbox": bbox,
+        "quality_gates": {
+            "zero_length_lines": len(zero_len),
+            "duplicate_lines": len(dup_lines),
+            "unclosed_near_polylines": len(unclosed_near),
+            "self_intersections": len(self_intersections),
+            "dimension_override_mismatches": len(dim_override_mismatches),
+            "dxf_audit_errors": len(auditor.errors),
+            "dxf_audit_fixes": len(auditor.fixes),
+            "near_miss_gaps": len(near_miss_gaps),
+            "text_overlaps": len(text_overlaps),
+            "text_line_collisions": len(text_line_collisions),
+            "text_issues": len(text_issues),
+            "all_clean": all_clean,
+            "warnings_count": warnings_count,
+        },
+        "issues": {
+            "zero_length_lines": zero_len[:10],
+            "duplicate_lines": dup_lines[:10],
+            "unclosed_near_polylines": unclosed_near[:10],
+            "self_intersections": self_intersections[:10],
+            "dimension_override_mismatches": dim_override_mismatches[:10],
+            "formatted_dim_overrides": formatted_dim_overrides[:10],
+            "dxf_audit_errors": [str(x) for x in auditor.errors[:10]],
+            "dxf_audit_fixes": [str(x) for x in auditor.fixes[:10]],
+            "near_miss_gaps": near_miss_gaps[:15],
+            "text_overlaps": text_overlaps[:15],
+            "text_line_collisions": text_line_collisions[:20],
+            "text_issues": text_issues[:15],
+        },
+    }
+
+
+def _configure_cjk_matplotlib() -> None:
+    candidates = ["SimSun", "Microsoft YaHei", "SimHei", "DengXian"]
+    available = {f.name for f in font_manager.fontManager.ttflist}
+    chosen = [c for c in candidates if c in available]
+    if chosen:
+        plt.rcParams["font.sans-serif"] = chosen + plt.rcParams.get("font.sans-serif", [])
+    plt.rcParams["axes.unicode_minus"] = False
+
+
+def render_drawing(
+    in_path: Path,
+    out_path: Path,
+    *,
+    dpi: int = 220,
+    bg: str = "#FFFFFF",
+    layout_name: str | None = None,
+    accore: Path | None = None,
+) -> dict[str, Any]:
+    in_path = in_path.resolve()
+    out_path = out_path.resolve()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    converted_tmp = None
+    dxf_path = in_path
+    if in_path.suffix.lower() == ".dwg":
+        tmp_dir = _get_tmp_root()
+        converted_tmp = tmp_dir / f"render_{in_path.stem}.dxf"
+        conv = _convert_file(in_path, converted_tmp, version="2018", accore=accore)
+        if not conv["ok"]:
+            return {"ok": False, "error": "Failed to convert DWG to DXF via accoreconsole", "convert": conv}
+        dxf_path = converted_tmp
+
+    try:
+        doc = ezdxf.readfile(str(dxf_path))
+    finally:
+        if converted_tmp and converted_tmp.exists():
+            converted_tmp.unlink(missing_ok=True)
+
+    target_layout = doc.layouts.get(layout_name) if layout_name else doc.modelspace()
+    _configure_cjk_matplotlib()
+    fig = plt.figure(figsize=(11.69, 8.27), dpi=dpi)
+    ax = fig.add_axes([0.02, 0.02, 0.96, 0.96])
+    fig.patch.set_facecolor(bg)
+    ax.set_facecolor(bg)
+
+    from ezdxf.addons.drawing.config import Configuration, BackgroundPolicy, ColorPolicy
+    is_light = bg.upper() in ("#FFFFFF", "#FFF", "WHITE")
+    if is_light:
+        cfg = Configuration(
+            background_policy=BackgroundPolicy.WHITE,
+            color_policy=ColorPolicy.COLOR,
+            custom_bg_color="#FFFFFF",
+            custom_fg_color="#000000",
+            min_lineweight=0.22,
+            lineweight_scaling=1.5,
+        )
+        color_map = {
+            0: (0, 0, 0),
+            7: (0, 0, 0),
+            1: (200, 35, 35),
+            2: (190, 125, 0),
+            3: (0, 130, 50),
+            4: (0, 115, 140),
+            5: (25, 70, 190),
+            6: (150, 30, 145),
+            8: (120, 125, 135),
+            9: (145, 150, 160),
+        }
+        for layer in doc.layers:
+            if layer.color in color_map:
+                layer.rgb = color_map[layer.color]
+        for entity in target_layout:
+            if entity.dxf.hasattr("color") and entity.dxf.color in color_map:
+                entity.rgb = color_map[entity.dxf.color]
+        for ds in doc.dimstyles:
+            ds.dxf.dimclrt = 7
+            ds.dxf.dimclrd = 3
+            ds.dxf.dimclre = 3
+        ctx = RenderContext(doc)
+    else:
+        cfg = Configuration(
+            background_policy=BackgroundPolicy.CUSTOM,
+            custom_bg_color=bg,
+            color_policy=ColorPolicy.COLOR,
+        )
+        ctx = RenderContext(doc)
+
+    class CleanCJKBackend(MatplotlibBackend):
+        """Avoid detect_holes=True winding-order bug that fills CJK glyph & Ø interiors solid black."""
+
+        def draw_filled_paths(self, paths, properties):
+            try:
+                patch = PathPatch(
+                    to_matplotlib_path(paths, detect_holes=False),
+                    color=properties.color,
+                    linewidth=0,
+                    fill=True,
+                    zorder=self._get_z(),
+                )
+            except ValueError:
+                pass
+            else:
+                self.ax.add_patch(patch)
+
+    out = CleanCJKBackend(ax)
+    Frontend(ctx, out, config=cfg).draw_layout(target_layout, finalize=True)
+    ax.set_aspect("equal", adjustable="box")
+    ax.axis("off")
+    fig.savefig(str(out_path), dpi=dpi, facecolor=bg, bbox_inches="tight", pad_inches=0.08)
+    plt.close(fig)
+
+    return {
+        "ok": out_path.is_file(),
+        "input": str(in_path),
+        "layout": target_layout.name,
+        "output": str(out_path),
+        "size_bytes": out_path.stat().st_size if out_path.is_file() else 0,
+        "dpi": dpi,
+    }
+
+
+def plot_pdf_native(
+    in_path: Path,
+    out_pdf: Path,
+    *,
+    sheet: str = "A3L",
+    layout: str = "Model",
+    ctb: str = "monochrome.ctb",
+    scale: str = "F",
+    png_out: Path | None = None,
+    dpi: int = 220,
+    accore: Path | None = None,
+) -> dict[str, Any]:
+    """Plot a DXF/DWG to print-ready vector PDF via native AutoCAD 2025 accoreconsole -PLOT."""
+    in_path = in_path.resolve()
+    out_pdf = out_pdf.resolve()
+    if not in_path.is_file():
+        raise FileNotFoundError(f"Input file not found: {in_path}")
+    out_pdf.parent.mkdir(parents=True, exist_ok=True)
+    if out_pdf.exists():
+        out_pdf.unlink()
+
+    accore_bin = _find_accore(str(accore) if accore else None)
+    paper_name, orient = PDF_PAPER_NAMES.get(sheet.upper(), PDF_PAPER_NAMES["A3L"])
+    is_model = layout.lower() == "model"
+    area = "E" if is_model else "L"
+    pdf_str = str(out_pdf)
+
+    if is_model:
+        scr = "\n".join([
+            "_FILEDIA 0",
+            "_CMDDIA 0",
+            "_-PLOT",
+            "Y",
+            layout,
+            "DWG To PDF.pc3",
+            paper_name,
+            "M",
+            orient,
+            "N",
+            area,
+            scale,
+            "C",
+            "Y",
+            ctb,
+            "Y",
+            "A",
+            f'"{pdf_str}"',
+            "N",
+            "Y",
+            "_QUIT Y",
+            "",
+        ])
+    else:
+        scr = "\n".join([
+            "_FILEDIA 0",
+            "_CMDDIA 0",
+            "_-PLOT",
+            "Y",
+            layout,
+            "DWG To PDF.pc3",
+            paper_name,
+            "M",
+            orient,
+            "N",
+            area,
+            scale,
+            "0.00,0.00",
+            "Y",
+            ctb,
+            "Y",
+            "N",
+            "N",
+            "N",
+            f'"{pdf_str}"',
+            "N",
+            "Y",
+            "_QUIT Y",
+            "",
+        ])
+
+    res = _run_accore_script(in_path, scr, accore=accore_bin, timeout=120)
+    ok = out_pdf.is_file() and out_pdf.stat().st_size > 0
+    out_dict: dict[str, Any] = {
+        "ok": ok,
+        "input": str(in_path),
+        "layout": layout,
+        "sheet": sheet.upper(),
+        "paper": paper_name,
+        "ctb": ctb,
+        "scale": scale,
+        "output_pdf": str(out_pdf),
+        "pdf_bytes": out_pdf.stat().st_size if ok else 0,
+        **res,
+    }
+
+    if ok and png_out is not None:
+        png_path = png_out.resolve()
+        png_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            import pymupdf
+            with pymupdf.open(str(out_pdf)) as pdf_doc:
+                page = pdf_doc[0]
+                mat = pymupdf.Matrix(dpi / 72.0, dpi / 72.0)
+                pix = page.get_pixmap(matrix=mat, alpha=False)
+                pix.save(str(png_path))
+                out_dict["output_png"] = str(png_path)
+                out_dict["png_bytes"] = png_path.stat().st_size
+                out_dict["png_size"] = [pix.width, pix.height]
+                out_dict["pdf_page_count"] = pdf_doc.page_count
+                out_dict["pdf_page_pt"] = [round(page.rect.width, 2), round(page.rect.height, 2)]
+        except Exception as exc:
+            out_dict["png_error"] = str(exc)
+
+    return out_dict
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="AutoCAD 2025 + ezdxf deterministic CAD bridge")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_new = sub.add_parser("new-gb")
+    p_new.add_argument("--sheet", default="A4L", choices=list(SHEETS.keys()))
+    p_new.add_argument("--std", default="mech", choices=["mech", "struct"])
+    p_new.add_argument("--scale", type=float, default=1.0)
+    p_new.add_argument("--title", default="未命名工程图")
+    p_new.add_argument("--dwg-no", default="GB-001")
+    p_new.add_argument("--material", default="-")
+    p_new.add_argument("--designer", default="AutoCAD Master")
+    p_new.add_argument("--date", default="2026-12-28")
+    p_new.add_argument("--out", required=True)
+
+    p_ins = sub.add_parser("inspect")
+    p_ins.add_argument("file")
+    p_ins.add_argument("--accore", default=None)
+    p_ins.add_argument("--near-miss-tol", type=float, default=0.5)
+    p_ins.add_argument("--skip-text-overlap", action="store_true")
+
+    p_conv = sub.add_parser("convert")
+    p_conv.add_argument("--in", dest="inp", required=True)
+    p_conv.add_argument("--out", required=True)
+    p_conv.add_argument("--version", default="2018")
+    p_conv.add_argument("--accore", default=None)
+
+    p_plot = sub.add_parser("plot-pdf")
+    p_plot.add_argument("--in", dest="inp", required=True)
+    p_plot.add_argument("--out", required=True)
+    p_plot.add_argument("--sheet", default="A3L", choices=list(PDF_PAPER_NAMES.keys()))
+    p_plot.add_argument("--layout", default="Model")
+    p_plot.add_argument("--ctb", default="monochrome.ctb")
+    p_plot.add_argument("--scale", default="F")
+    p_plot.add_argument("--png-out", default=None)
+    p_plot.add_argument("--dpi", type=int, default=220)
+    p_plot.add_argument("--accore", default=None)
+
+    p_scr = sub.add_parser("run-scr")
+    p_scr.add_argument("--in", dest="inp", required=True)
+    p_scr.add_argument("--scr", required=True)
+    p_scr.add_argument("--accore", default=None)
+
+    p_ren = sub.add_parser("render")
+    p_ren.add_argument("--in", dest="inp", required=True)
+    p_ren.add_argument("--out", required=True)
+    p_ren.add_argument("--dpi", type=int, default=220)
+    p_ren.add_argument("--bg", default="#FFFFFF")
+    p_ren.add_argument("--layout", default=None)
+    p_ren.add_argument("--accore", default=None)
+
+    args = parser.parse_args()
+    try:
+        if args.cmd == "new-gb":
+            out_p = Path(args.out).resolve()
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            doc, meta = create_gb_doc(
+                sheet=args.sheet,
+                std=args.std,
+                scale=args.scale,
+                title=args.title,
+                dwg_no=args.dwg_no,
+                material=args.material,
+                designer=args.designer,
+                date_str=args.date,
+            )
+            doc.saveas(str(out_p))
+            result = {"ok": True, "output": str(out_p), **meta}
+        elif args.cmd == "inspect":
+            result = inspect_drawing(
+                Path(args.file),
+                Path(args.accore) if args.accore else None,
+                near_miss_tol=args.near_miss_tol,
+                skip_text_overlap=args.skip_text_overlap,
+            )
+        elif args.cmd == "convert":
+            result = _convert_file(
+                Path(args.inp),
+                Path(args.out),
+                version=args.version,
+                accore=Path(args.accore) if args.accore else None,
+            )
+        elif args.cmd == "plot-pdf":
+            result = plot_pdf_native(
+                Path(args.inp),
+                Path(args.out),
+                sheet=args.sheet,
+                layout=args.layout,
+                ctb=args.ctb,
+                scale=args.scale,
+                png_out=Path(args.png_out) if args.png_out else None,
+                dpi=args.dpi,
+                accore=Path(args.accore) if args.accore else None,
+            )
+        elif args.cmd == "run-scr":
+            scr_text = Path(args.scr).read_text(encoding="utf-8")
+            result = _run_accore_script(Path(args.inp).resolve(), scr_text, accore=_find_accore(args.accore))
+            result["ok"] = result["returncode"] == 0
+        elif args.cmd == "render":
+            result = render_drawing(
+                Path(args.inp),
+                Path(args.out),
+                dpi=args.dpi,
+                bg=args.bg,
+                layout_name=args.layout,
+                accore=Path(args.accore) if args.accore else None,
+            )
+        else:
+            raise ValueError(f"Unknown command: {args.cmd}")
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2))
+        return 1
+
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0 if result.get("ok", False) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
