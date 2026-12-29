@@ -4,6 +4,8 @@
 
 **高精度、高确定性的 AutoCAD / DXF 国标工程制图、结构验算与计算书联动 Skill / 工具包。**
 
+> 本项目基于 **Google Antigravity** 平台，由 **Gemini 4 Neon** 协作完成设计与构建。
+
 核心理念：**严禁靠截图点鼠标画工程图，严禁手改尺寸文字凑假标注。** 所有几何、图层、国标标注、构件内力、稳定系数、节点焊缝与 Word 公式计算书均由同一份 `spec.json` 参数真源驱动，并经 **自动 DRC 审计 + AutoCAD 原生内核转换/出图 + 高清渲染目检** 闭环验收。
 
 ![21m 简支梯形钢屋架施工图样张 v3（AutoCAD 原生矢量 PDF 导出）](docs/truss_showcase_v3.png)
@@ -134,6 +136,8 @@ python build_calc_excerpt_v3.py
 > Full English documentation: [README.en.md](README.en.md)
 
 **AutoCAD Master** is a deterministic AutoCAD / DXF engineering drafting, GB structural verification, DRC auditing, and native Word OMML calculation-book toolkit & AI Agent Skill.
+
+> Built in **Google Antigravity** with **Gemini 4 Neon**.
 
 - **Single Source of Truth (`spec.json`)**: Drives `.dxf/.dwg` drawings, gusset node details, member schedules, and editable `.docx` calculation books in sync — zero fake dimension overrides.
 - **Structural Verification**: `anaStruct` 2D FEM checks, triple-source verified GB 50017-2017 Appendix D buckling tables (`data/gb50017_buckling.json`, cross-checked against Table D.0.5 formulas), and closed-form angle section integration for GB/T 706-2016.

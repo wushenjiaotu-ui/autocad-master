@@ -4,6 +4,8 @@
 
 **Deterministic AutoCAD / DXF engineering drafting, GB code verification, DRC auditing, and native Word OMML calculation-book toolkit & AI Agent Skill.**
 
+> Built in **Google Antigravity** with **Gemini 4 Neon**.
+
 ![21m Steel Roof Truss A3L Drawing v3](docs/truss_showcase_v3.png)
 
 ## Highlights
