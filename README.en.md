@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | [English](README.en.md)
 
-**Deterministic AutoCAD 2016–2026 / DXF engineering drafting, Revit 2016–2020 offline C# 5 compile-verify & addin deployment, GB 50017 steel / GB 50010 RC verification, DRC auditing, and Office/WPS-compatible native Word OMML calculation-book toolkit & DSH Skill Bundle.**
+**Deterministic AutoCAD 2016–2026 / DXF engineering drafting, Revit 2016–2020 offline C# 5 compile-verify & addin deployment, GB 50017 steel truss / GB 50010 RC deep verification, legacy Excel/Word/PDF table fidelity & anti-clipping multimodal QA, and Office/WPS-compatible native Word OMML calculation-book toolkit & DSH Skill Bundle.**
 
 > Built in **Google Antigravity** with **Gemini 4 Neon**.
 
@@ -17,6 +17,8 @@
 - **GB 50010-2010(2015) RC Beam Helper (`v3.1.0`)**: `scripts/gb50010_helper.py` provides deterministic rectangular beam flexure, shear, spacing, and single-row rebar suggestion checks with input validation guards.
 - **Environment Auto-Discovery (`v3.1.0`)**: `scripts/check_env.py` scans Python packages, AutoCAD 2016–2026 (including localized Windows Registry subkeys), Revit 2016–2025, and `MML2OMML.XSL`, optionally saving `env_config.json`.
 - **Native AutoCAD Core Console (`accoreconsole.exe`)**: Headless DXF ↔ DWG conversion, `.scr` batch automation, and native `-PLOT` vector PDF generation with automatic zh-CN `毫米` / en-US `MM` paper-name fallback (supports `env_config.json`, `AUTOCAD_CORE_CONSOLE`, `ACCORE_PATH`, `--accore`, Registry, and drive auto-discovery).
+- **Steel Truss & RC Deep Verification + Geometry Hard Assertions (`v4.0.0`)**: `scripts/steel_truss_helper.py` (angle fillet weld heel/toe split & `2*hf` crater deduction, stitch plates, support bearing node, plus 6 detail geometry hard assertions & coupled elevation/section views), extended `scripts/gb50010_helper.py` (T-beams, crossing `h0` drop, support reduction/plastic redistribution, bent-up bars & hanger stirrups, crack width/deflection, full-span `Mr(x) >= M_env(x)` & label disjoint assertions), and `scripts/cad_layout_helper.py` (`draw_occluded_polygon`, `fit_text_height`/`_fit_h`, `fit_narrow_gap_label`).
+- **Legacy Excel / Word / PDF Table Fidelity & Multimodal QA (`v4.0.0`)**: `scripts/excel_template_guard.py` (legacy static workbook diagnosis, clone-only font sanitization, merged-cell-aware monotonic row autofit, merged outer border repair) and `scripts/doc_table_qa.py` (`font_audit`, `clip_audit`, `hygiene_audit`, `structure_audit`, `visual_sample` integrated with the shared `visual_review_manifest.json` gate).
 - **Editable Word Equations (OMML, Office & WPS)**: Converts LaTeX expressions via `MML2OMML.XSL` when Microsoft Office is installed, or falls back to pure-Python `mathml2omml` on Office-free / WPS systems.
 
 ## Compatibility Matrix
@@ -27,6 +29,15 @@
 | **Revit** | **`2016–2020`** | **`2016` end-to-end; `2020` real `RevitAPI.dll` offline compile verified** | Uses built-in `.NET 4 / C# 5` `csc.exe` + legacy `DisplayUnitType` / `NewFloor` APIs. `install-addin --year auto` detects the target version. |
 | **Revit `2021+`** | **Not supported yet** | — | `2021+` switched to `ForgeTypeId`/`UnitTypeId`, `2022+` to `Floor.Create`, and `2025+` to `.NET 8` (incompatible with built-in `.NET 4 csc.exe`). |
 | **Word / WPS** | Office 2015/2016+ / WPS | Office `MML2OMML.XSL` verified | Falls back to pure-Python `mathml2omml` when Office is absent. |
+
+## What's New in v4.0.0
+
+- **Unbundled Toolbox + Unified Multimodal QA Gate (`SKILL.md`, `references/drafting-patterns.md`)**: Try-vision-first protocol (works across Gemini and vision-enabled DeepSeek/DSH channels; downgrades to `UNVERIFIED_NO_VISION` only on real tool error), single-image high-resolution blind review, source-math cross-verification, and 3-strike pause discipline.
+- **`scripts/cad_bridge.py`**: Switched `new-gb` title-block labels to explicit computed `MIDDLE_LEFT` coordinates for cross-viewer stability; added `TEXT vs CIRCLE` bubble collision detection; upgraded `near_miss_gaps` & `text_overlaps` to `STRtree` spatial indexing with higher limits + explicit `skipped_checks`/`blind_spot_notices` (including `DIMENSION == 0` notice); added non-blocking `engineering_lint`; added `inspect --summary`, `batch-inspect --log-dir`, `render --crop`, `crop` (vector DXF/DWG + raster PNG), and `verify-review` manifest gate.
+- **`scripts/cad_layout_helper.py`**: Added `draw_occluded_polygon()` / `draw_occluded_segment()` (`draw_hidden=True/False`), `fit_text_height()` / `_fit_h()`, and `fit_narrow_gap_label()`.
+- **`scripts/steel_truss_helper.py` (new)**: GB 50017 angle fillet weld split (`0.70/0.30`, `0.65/0.35`, `0.75/0.25`) + `2*hf` crater deduction, stitch plate spacing, support bearing baseplate/concrete/stiffener/anchor checks, plus 6 detail geometry hard assertions and coupled elevation/section view generator.
+- **`scripts/gb50010_helper.py` (extended)**: Midspan T-beams (Type-I/II), top-bar crossing `h0` drop, support moment reduction & plastic redistribution, shear with bent-up bars + main/secondary beam hanger reinforcement, crack width `w_max` & deflection `f`, and `Mr(x) >= M_env(x)` + label `disjoint` checks.
+- **`scripts/excel_template_guard.py` & `scripts/doc_table_qa.py` (new)**: Legacy `.xlsx` template preservation (`inspect`/`sanitize`/`autofit-rows`/`ensure-merged-borders`) and deterministic PDF table QA (`font_audit`/`clip_audit`/`hygiene_audit`/`structure_audit`/`visual_sample`).
 
 ## What's New & Fixed in v3.1.2
 
@@ -61,16 +72,26 @@
 
 ```bash
 python -m venv .venv
+# Full install (2D CAD + table/PDF QA + structural FEM + Word OMML)
 pip install -r requirements.txt
+
+# Or minimal fast install (2D DXF drafting, DRC, crop/render, and legacy Excel/PDF table QA only)
+pip install ezdxf shapely matplotlib pillow fonttools pymupdf openpyxl
 
 # Generate a GB A3L structural base drawing (no AutoCAD needed)
 python scripts/cad_bridge.py new-gb --sheet A3L --std struct --title "Truss Demo" --dwg-no "S-01" --out output/base.dxf
 
-# Run full DRC audit
-python scripts/cad_bridge.py inspect output/base.dxf
+# Run compact DRC audit & high-DPI detail crop + review manifest gate
+python scripts/cad_bridge.py inspect output/base.dxf --summary
+python scripts/cad_bridge.py crop --in output/base.dxf --out-dir output/crops --box "title:260,0,420,50"
+python scripts/cad_bridge.py verify-review output/crops/visual_review_manifest.json
 
-# Render high-DPI preview PNG
-python scripts/cad_bridge.py render --in output/base.dxf --out output/preview.png --dpi 220
+# Legacy Excel fidelity & PDF table QA
+python scripts/excel_template_guard.py inspect tpl/old_table.xlsx
+python scripts/excel_template_guard.py sanitize --in tpl/old_table.xlsx --out output/work.xlsx
+python scripts/excel_template_guard.py autofit-rows --in output/work.xlsx --out output/work_fit.xlsx
+python scripts/excel_template_guard.py ensure-merged-borders --in output/work_fit.xlsx --out output/final.xlsx
+python scripts/doc_table_qa.py audit output/final.pdf --sample-dir output/pdf_samples
 
 # Convert DXF <-> DWG and plot vector PDF (requires local AutoCAD accoreconsole.exe)
 python scripts/cad_bridge.py convert --in output/base.dxf --out output/base.dwg --version 2018
@@ -94,13 +115,13 @@ This repository is also a **zero-dependency DeepSeek Harness (DSH) Skill Bundle 
 
 ```bash
 # Install the pre-packed GitHub Release tarball
-dsh plugin add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.1.2/dsh-autocad-master-3.1.2.tgz
+dsh plugin add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v4.0.0/dsh-autocad-master-4.0.0.tgz
 
 # Or install directly from GitHub
 dsh plugin add github:wushenjiaotu-ui/autocad-master
 
 # For the desktop profile specifically:
-# dsh plugin --profile desktop add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.1.2/dsh-autocad-master-3.1.2.tgz
+# dsh plugin --profile desktop add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v4.0.0/dsh-autocad-master-4.0.0.tgz
 ```
 
 ### Option 2: Manual Skill Directory
@@ -114,7 +135,7 @@ Copy this repository into `~/.dsh/skills/autocad-master/` for **DeepSeek Harness
 - [`yuluo554/steel-design-checker`](https://github.com/yuluo554/steel-design-checker) (MIT License) — triple-source verified GB 50017-2017 Appendix D buckling tables (`data/gb50017_buckling.json`) and design-note audit rules.
 
 ### Core Open-Source Dependencies
-- [`mozman/ezdxf`](https://github.com/mozman/ezdxf) (MIT) · [`shapely/shapely`](https://github.com/shapely/shapely) (BSD-3-Clause) · [`anastruct/anaStruct`](https://github.com/anastruct/anaStruct) (LGPL-3.0-or-later) · [`robbievanleeuwen/concrete-properties`](https://github.com/robbievanleeuwen/concrete-properties) (MIT, optional) · [`pymupdf/PyMuPDF`](https://github.com/pymupdf/PyMuPDF) (AGPL-3.0 / Commercial) · [`python-openxml/python-docx`](https://github.com/python-openxml/python-docx) (MIT) · [`roniemartinez/latex2mathml`](https://github.com/roniemartinez/latex2mathml) (MIT) · `mathml2omml` (MIT, optional WPS fallback).
+- [`mozman/ezdxf`](https://github.com/mozman/ezdxf) (MIT) · [`shapely/shapely`](https://github.com/shapely/shapely) (BSD-3-Clause) · [`anastruct/anaStruct`](https://github.com/anastruct/anaStruct) (LGPL-3.0-or-later) · [`robbievanleeuwen/concrete-properties`](https://github.com/robbievanleeuwen/concrete-properties) (MIT, optional) · [`pymupdf/PyMuPDF`](https://github.com/pymupdf/PyMuPDF) (AGPL-3.0 / Commercial) · [`openpyxl`](https://foss.heptapod.net/openpyxl/openpyxl) (MIT) · [`python-openxml/python-docx`](https://github.com/python-openxml/python-docx) (MIT) · [`roniemartinez/latex2mathml`](https://github.com/roniemartinez/latex2mathml) (MIT) · `mathml2omml` (MIT, optional WPS fallback).
 
 - **Disclaimer**: Intended for learning, coursework, and drafting verification assistance. Always verify final construction drawings and calculations against official national standards and qualified engineering review.
 

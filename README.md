@@ -2,11 +2,11 @@
 
 [简体中文](README.md) | [English](README.en.md)
 
-**高精度、高确定性的 AutoCAD 2016–2026 / DXF 国标工程制图、Revit 2016–2020 离线编译与外部工具挂载、钢/混凝土结构验算与 Word OMML 计算书联动 Skill / DSH 插件。**
+**高精度、高确定性的 AutoCAD 2016–2026 / DXF 国标工程制图、Revit 2016–2020 离线编译与外部工具挂载、钢/混凝土深水区结构验算、老旧 Excel/Word/PDF 表格保真与防裁切多模态 QA、以及 Word OMML 计算书联动 Skill / DSH 插件。**
 
 > 本项目基于 **Google Antigravity** 平台，由 **Gemini 4 Neon** 协作完成设计与构建。
 
-核心理念：**严禁靠截图点鼠标画工程图，严禁手改尺寸文字凑假标注。** 所有几何、图层、国标标注、构件内力、稳定系数、节点焊缝与 Word 公式计算书均由同一份 `spec.json` 参数真源驱动，并经 **自动 DRC 审计 + AutoCAD 原生内核转换/出图 + 高清渲染目检** 闭环验收。
+核心理念：**「强模型自主定制为主 + 确定性工具箱保底线 + 铁面局部放大多模态 QA 门禁」**。严禁靠截图点鼠标画工程图，严禁手改尺寸文字凑假标注，严禁放弃老旧表格原模板从零重写，严禁没看图静默放行。
 
 ![21m 简支梯形钢屋架施工图样张 v3（AutoCAD 原生矢量 PDF 导出）](docs/truss_showcase_v3.png)
 
@@ -35,6 +35,13 @@
 - **AutoCAD 无界面真内核（`accoreconsole.exe`）**：
   - 原生 DXF ↔ DWG 双向转换与 `.scr` 批处理（兼容 `AUTOCAD_CORE_CONSOLE` 与 `ACCORE_PATH` 环境变量，移除硬编码 `/l zh-CN`）；
   - 原生 `-PLOT` 调用 `DWG To PDF.pc3` + `.ctb` 输出真 1:1 矢量 PDF，**支持中文版 `毫米` 与英文版 `MM` 纸张名自动回退**，配合 `pymupdf` 同步导出高清预览 PNG。
+- **钢屋架与混凝土深水区验算 + 参数化详图硬断言（v4.0.0 新增）**：
+  - `scripts/steel_truss_helper.py` 覆盖角钢角焊缝肢背/肢尖分配（`0.70/0.30`、`0.65/0.35`、`0.75/0.25`）与 `2*hf` 起落弧扣除、填板间距校核、支座底板抗弯与柱顶局压，并内置 6 项详图几何硬断言（油墨净距焊缝全包络、屋脊节点板缩进、邻杆 `>=20 mm` 净距、连续杆件外推折断线、焊缝引线零穿非目标杆、立面/断面同源投影）；
+  - `scripts/gb50010_helper.py` 扩展至跨中 T 形截面受弯、上部纵筋避让次梁 `h0` 折减、支座折减/塑性调幅、弯起筋与主次梁附加箍筋/吊筋、GB 50010 裂缝宽度 `w_max` 与挠度 `f` 验算、以及全跨 $M_r(x) \ge M_{\text{env}}(x)$ 与标注 `disjoint` 断言；
+  - `scripts/cad_layout_helper.py` 新增前景遮挡裁剪/虚线化 `draw_occluded_polygon()`、表格自适应防出格 `fit_text_height()` / `_fit_h()` 与窄净距双行折排 `fit_narrow_gap_label()`。
+- **老旧 Excel / Word / PDF 表格模板保真与防裁切多模态 QA（v4.0.0 新增）**：
+  - `scripts/excel_template_guard.py` 专治老软件导出的数千合并格静态死表（`formulas=0`）：原地克隆清洗 `'??'` 等损坏字体（防 PDF 回退 `MS-Gothic`）、保留白底与无框表头、合并格感知只增不减行高防“半截字假乱码”、修补合并格断边；
+  - `scripts/doc_table_qa.py` 提供 PDF 四维确定性照妖镜（`font_audit` / `clip_audit` / `hygiene_audit` / `structure_audit`）与 `visual_sample` 自动抽样渲染，并与 CAD 裁剪共用 `visual_review_manifest.json` 交付闸门。
 - **原生可编辑 Word 公式计算书（OMML，Office/WPS 双通道）**：
   - `docx_math_helper.py` 优先走 Microsoft Office `MML2OMML.XSL`（支持 `MML2OMML_XSL` 与 `env_config.json` 配置），**无 Office / 仅装 WPS 时自动回退纯 Python `mathml2omml`**，直接输出双击可编辑的原生公式与规范化计算书。
 
@@ -50,6 +57,26 @@
 | **Word / WPS** | Office 2015/2016+ / WPS | Office `MML2OMML.XSL` 实测通过 | 优先走 `MML2OMML.XSL`，无 Office 时自动回退纯 Python `mathml2omml` |
 
 ---
+
+## v4.0.0 重大升级（CAD 盲区清零 + 结构深水区 + 老旧表格保真 + 统一多模态 QA 门禁）
+
+1. **架构松绑与统一多模态视觉协议（`SKILL.md` + `references/drafting-patterns.md`）**：
+   - 从固定 6 步流程升级为「强模型自主定制为主 + 确定性工具箱保底线 + 单图高分辨率盲审门禁」；
+   - 确立 **「先试看图，真实报错才降级」** 视觉自适配协议（同时适配 Gemini 与开启多模态视觉的 DeepSeek / DSH 通道；CAD 图纸与老旧 Excel/Word/PDF 表格共用 `visual_review_manifest.json` 交付闸门）；
+   - 写入「单图逐轮盲审 + 先记可见事实后判级 + 标 `未核实` → 源码数学交叉验真再改图」与「3 次卡点分级熔断」纪律。
+2. **`scripts/cad_bridge.py` 盲区补全与批检/裁剪升级**：
+   - `new-gb` 标题栏改为显式计算 `MIDDLE_LEFT` 坐标，解决轻量国产 CAD 看图软件对 `MIDDLE_CENTER` 偏移出格的问题；
+   - 新增 `TEXT vs CIRCLE` 碰撞检测（智能放行居中轴号气泡与大圆内部说明，精准拦截标题压轴号圆圈与穿圆周）；
+   - `near_miss_gaps` 与 `text_overlaps` 升级 `STRtree` 空间索引并提高上限，显式披露 `skipped_checks` 与 `blind_spot_notices`（特别是 `DIMENSION == 0` 自绘尺寸盲区）；
+   - 新增非阻断 `engineering_lint`（扫描 `Mr_neg`/`w_max`/`Beam`/`旧稿`/`略`/Unicode 负号 U+2212 等编程腔与草稿词）；
+   - 新增 `inspect --summary`、`batch-inspect --log-dir`、`render --crop`、`crop`（矢量 DXF/DWG + 光栅 PNG）与 `verify-review` 闸门校验子命令。
+3. **绘图引擎与钢/混结构深化扩展**：
+   - `scripts/cad_layout_helper.py` 新增前景遮挡裁剪/虚线化 `draw_occluded_polygon()` / `draw_occluded_segment()`、表格自适应字高 `fit_text_height()` / `_fit_h()` 与窄净距双行折排 `fit_narrow_gap_label()`；
+   - 新增 `scripts/steel_truss_helper.py`（角焊缝分配与 `2*hf` 起落弧、填板间距、支座底板与局压验算 + 6 项节点详图几何硬断言与立面/断面同源投影）；
+   - 扩展 `scripts/gb50010_helper.py`（T 形截面、避让次梁 `h0` 折减、支座折减/调幅、弯起筋与附加箍筋/吊筋、裂缝/挠度、`Mr(x) >= M_env(x)` 与包络标注 `disjoint` 断言）。
+4. **老旧 Excel / Word / PDF 表格保真与防裁切 QA**：
+   - 新增 `scripts/excel_template_guard.py`（`inspect` / `sanitize` / `autofit-rows` / `ensure-merged-borders`）；
+   - 新增 `scripts/doc_table_qa.py`（`font_audit` / `clip_audit` / `hygiene_audit` / `structure_audit` / `visual_sample`）。
 
 ## v3.1.2 适配范围扩展与探测修复
 
@@ -107,18 +134,22 @@ autocad-master/
 ├── references/
 │   ├── gb-standards.md               # 国标机械制图速查
 │   ├── gb-structural-standards.md    # 国标建筑/结构/市政制图与 DRC 契约
+│   ├── drafting-patterns.md          # 双比例钢屋架、对齐弯矩包络、老旧 DWG 与表格保真实战范式
 │   ├── gb50017-checker.md            # GB 50017 验算溯源、EN 10056 vs GB/T 706 对比说明
-│   ├── revit-2016-automation.md      # Revit 2016 API 红线、C# 5 规范与 CAD 联动避坑
+│   ├── revit-2016-automation.md      # Revit 2016–2020 API 红线、C# 5 规范与 CAD 联动避坑
 │   └── opensource-ecosystem.md       # 开源依赖全景清单与装机指南
 ├── scripts/
 │   ├── check_env.py                  # 一键探测 Python / AutoCAD / Revit / MML2OMML.XSL
-│   ├── cad_bridge.py                 # 建国标底图 / STRtree DRC 审计 / --ascii-map / 双语 -PLOT PDF / 渲染
-│   ├── cad_layout_helper.py          # STRtree 标签自动避线避字布局器
-│   ├── revit2016_bridge.py           # Revit 2016 离线 csc.exe 编译验证与 .addin 一键挂载
+│   ├── cad_bridge.py                 # 建国标底图 / STRtree DRC(含圆碰撞+lint) / batch-inspect / crop / verify-review / -PLOT / 渲染
+│   ├── cad_layout_helper.py          # STRtree 标签避线 + 前景遮挡虚实裁剪 + 表格防出格 + 窄净距折排
+│   ├── steel_truss_helper.py         # 钢屋架角焊缝/填板/支座验算 + 6 项节点详图几何硬断言与同源投影
 │   ├── gb50017_helper.py             # 附录 D 查表/公式双核与设计说明审计
-│   ├── gb50010_helper.py             # GB 50010 混凝土梁正截面受弯/斜截面受剪验算与配筋推荐
+│   ├── gb50010_helper.py             # GB 50010 矩形/T 形梁受弯/受剪/吊筋/裂缝/挠度/包络断言
 │   ├── steel_section_helper.py       # GB/T 706-2016 角钢/双角钢精确计算
-│   ├── docx_math_helper.py           # LaTeX -> 原生 Word OMML 公式（Office/WPS 双通道）
+│   ├── excel_template_guard.py       # 老旧 .xlsx 模板诊断、克隆清洗、只增不减防裁切行高与合并格补边
+│   ├── doc_table_qa.py               # PDF 表格四维照妖镜（字体/半截字裁切/卫生/重复表号）+ 自动抽样渲染
+│   ├── revit2016_bridge.py           # Revit 2016–2020 离线 csc.exe 编译验证与 .addin 一键挂载
+│   ├── docx_math_helper.py           # LaTeX -> 原生 Word OMML 公式（Office/WPS 双通道）+ add_figure 防裁图
 │   └── section_properties/           # 闭式圆弧/直线截面属性积分核心（MIT）
 ├── examples/
 │   ├── revit2016_smoke_cmd.cs        # Revit 2016 纯 C# 5 烟雾编译与轴网命令模板
@@ -137,7 +168,12 @@ autocad-master/
 python -m venv .venv
 # Windows PowerShell:
 .\.venv\Scripts\Activate.ps1
+
+# 完整安装（2D CAD + 表格/PDF QA + 结构有限元 + Word OMML 计算书）
 pip install -r requirements.txt
+
+# 或极速最小安装（仅跑 2D DXF 制图、DRC、高清裁剪与老旧 Excel/PDF 表格 QA）
+pip install ezdxf shapely matplotlib pillow fonttools pymupdf openpyxl
 ```
 
 ### 2. 环境配置（可选，均支持自动探测）
@@ -163,8 +199,17 @@ python .\scripts\cad_bridge.py convert --in ".\output\base.dxf" --out ".\output\
 # 4. 原生 -PLOT 打印 1:1 矢量 PDF 并导出高清 PNG
 python .\scripts\cad_bridge.py plot-pdf --in ".\output\base.dwg" --out ".\output\base.pdf" --sheet A3L --layout Model --ctb monochrome.ctb --scale 1=1 --png-out ".\output\base_pdf.png" --dpi 220
 
-# 5. 纯 Python 高清预览渲染（无需 AutoCAD）
+# 5. 纯 Python 高清预览渲染与局部高倍裁剪 + 视觉核验门禁（无需 AutoCAD）
 python .\scripts\cad_bridge.py render --in ".\output\base.dxf" --out ".\output\preview.png" --dpi 220
+python .\scripts\cad_bridge.py crop --in ".\output\base.dxf" --out-dir ".\output\crops" --box "title:260,0,420,50"
+python .\scripts\cad_bridge.py verify-review ".\output\crops\visual_review_manifest.json"
+
+# 6. 老旧 Excel 表格保真防裁切与 PDF 表格照妖镜
+python .\scripts\excel_template_guard.py inspect ".\tpl\old_table.xlsx"
+python .\scripts\excel_template_guard.py sanitize --in ".\tpl\old_table.xlsx" --out ".\output\work.xlsx"
+python .\scripts\excel_template_guard.py autofit-rows --in ".\output\work.xlsx" --out ".\output\work_fit.xlsx"
+python .\scripts\excel_template_guard.py ensure-merged-borders --in ".\output\work_fit.xlsx" --out ".\output\final.xlsx"
+python .\scripts\doc_table_qa.py audit ".\output\final.pdf" --sample-dir ".\output\pdf_samples"
 ```
 
 ### 4. 运行 21m 钢屋架完整示例
@@ -193,13 +238,13 @@ python build_calc_excerpt_v3.py
 
 ```bash
 # 从 GitHub Release 安装预打包 tarball（推荐，最快）
-dsh plugin add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.1.2/dsh-autocad-master-3.1.2.tgz
+dsh plugin add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v4.0.0/dsh-autocad-master-4.0.0.tgz
 
 # 或直接从 GitHub 仓库安装
 dsh plugin add github:wushenjiaotu-ui/autocad-master
 
 # 指定桌面端 profile 安装时可加 --profile desktop：
-# dsh plugin --profile desktop add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v3.1.2/dsh-autocad-master-3.1.2.tgz
+# dsh plugin --profile desktop add https://github.com/wushenjiaotu-ui/autocad-master/releases/download/v4.0.0/dsh-autocad-master-4.0.0.tgz
 ```
 
 ### 方式二：手动作为 Skill 目录安装
@@ -228,7 +273,8 @@ dsh plugin add github:wushenjiaotu-ui/autocad-master
 | [`shapely/shapely`](https://github.com/shapely/shapely) | BSD-3-Clause | 节点板包容净距碰撞校验与 `STRtree` 空间避线/压线检测 |
 | [`anastruct/anaStruct`](https://github.com/anastruct/anaStruct) | LGPL-3.0-or-later | 2D 结构有限元内力与线性叠加交叉校验 |
 | [`robbievanleeuwen/concrete-properties`](https://github.com/robbievanleeuwen/concrete-properties) | MIT | （可选）钢筋混凝土截面极限弯矩与开裂刚度复核 |
-| [`pymupdf/PyMuPDF`](https://github.com/pymupdf/PyMuPDF) | AGPL-3.0 / 商业 | AutoCAD 打印矢量 PDF 转高清预览 PNG（视觉目检） |
+| [`pymupdf/PyMuPDF`](https://github.com/pymupdf/PyMuPDF) | AGPL-3.0 / 商业 | AutoCAD 打印矢量 PDF 转高清 PNG、以及 PDF 表格四维照妖镜（字体/半截字/卫生/结构审计） |
+| [`openpyxl`](https://foss.heptapod.net/openpyxl/openpyxl) | MIT | 老旧 `.xlsx` 模板无损克隆清洗、合并格感知行高自适应与断边修补 |
 | [`python-openxml/python-docx`](https://github.com/python-openxml/python-docx) | MIT | 工程计算书 Word 文档生成与表格/插图排版 |
 | [`roniemartinez/latex2mathml`](https://github.com/roniemartinez/latex2mathml) | MIT | LaTeX 公式转 MathML，配合 Office `MML2OMML.XSL` 生成可编辑原生 Word OMML 公式 |
 | `mathml2omml`（可选） | MIT | 无 Microsoft Office（如 WPS）环境下的纯 Python MathML → OMML 回退转换 |
@@ -246,11 +292,11 @@ dsh plugin add github:wushenjiaotu-ui/autocad-master
 
 > Full English documentation: [README.en.md](README.en.md)
 
-**AutoCAD Master** is a deterministic AutoCAD 2018+ / DXF engineering drafting, Revit 2016 offline C# 5 compile-verify & addin deployment, GB 50017 steel / GB 50010 RC verification, DRC auditing, and Office/WPS-compatible native Word OMML calculation-book toolkit & DSH Skill Bundle.
+**AutoCAD Master** is a deterministic AutoCAD 2016–2026 / DXF engineering drafting, Revit 2016–2020 offline C# 5 compile-verify & addin deployment, GB 50017 steel truss / GB 50010 RC deep verification, legacy Excel/Word/PDF table fidelity & anti-clipping multimodal QA, and Office/WPS-compatible native Word OMML calculation-book toolkit & DSH Skill Bundle.
 
 > Built in **Google Antigravity** with **Gemini 4 Neon**.
 
-- **v3.1.0 Highlights**: Added `scripts/revit2016_bridge.py` + `examples/revit2016_smoke_cmd.cs` + `references/revit-2016-automation.md` (zero-VS `.NET 4 csc.exe` compile verification & one-click External Tools `.addin` deployment), `scripts/gb50010_helper.py` (GB 50010-2010(2015) RC beam flexure/shear & rebar recommendations), `scripts/check_env.py` (AutoCAD/Revit/Office auto-discovery), bilingual `MM`/`毫米` `-PLOT` fallback, `LWPOLYLINE`/`CIRCLE`/`ARC` `STRtree` collision checks, `--ascii-map` text-AI layout map, and pure-Python `mathml2omml` fallback for WPS users. Fixed `.addin` XML escaping, comment-safe `IExternalCommand` detection, C# 5 doc syntax, `gb50010_helper.py` input validation, `AUTOCAD_CORE_CONSOLE`/`ACCORE_PATH`/`CAD_TMP_DIR` compatibility, and `init_usc_doc`/`add_usc_heading` aliases.
+- **v4.0.0 Highlights**: Unbundled toolbox + unified multimodal visual QA gate (`visual_review_manifest.json` shared across CAD crops and PDF table samples); upgraded `cad_bridge.py` (`MIDDLE_LEFT` title blocks, `TEXT vs CIRCLE` bubble collision, spatial-indexed higher limits + explicit `skipped_checks`/`blind_spot_notices`, non-blocking `engineering_lint`, `batch-inspect`, `crop`, `verify-review`); added foreground occlusion clipping (`draw_occluded_polygon`) & `_fit_h()` table fitting in `cad_layout_helper.py`; added `steel_truss_helper.py` (fillet weld toe/heel split, stitch plates, support bearing, 6 detail geometry hard assertions & coupled elevation/section views); extended `gb50010_helper.py` (T-beams, crossing `h0` drop, bent-up bars/hangers, crack width/deflection, `Mr(x)>=M_env(x)` & label disjoint assertions); added `excel_template_guard.py` & `doc_table_qa.py` for legacy spreadsheet fidelity & anti-clipping PDF audits; added `references/drafting-patterns.md`.
 
 Quick start: `pip install -r requirements.txt`, then run `python examples/truss-showcase/calc_truss_spec_v3.py`, `draw_truss_a3_v3.py`, and `build_calc_excerpt_v3.py`.
 

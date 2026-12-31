@@ -2,21 +2,28 @@
 """cad_bridge.py — High-precision deterministic CAD bridge for AutoCAD 2018+ & ezdxf.
 
 Subcommands:
-  new-gb   Create a GB/T standard DXF template (mech or arch/structural layers, CJK typeface metadata, border, title block)
-  inspect  Audit DXF or DWG geometry, DXF integrity, CJK style mapping, fake dimension overrides, near-miss gaps,
-           self-intersections, text collisions, Paper Space viewport scales, and optional text-AI ASCII eye map
-  convert  Convert DXF <-> DWG using native AutoCAD accoreconsole.exe (2018~2026 auto-detected)
-  plot-pdf Plot DXF/DWG to true vector PDF via native AutoCAD -PLOT (and optional PNG via pymupdf)
-  run-scr  Execute a .scr (or AutoLISP-calling) script on a DWG/DXF inside accoreconsole.exe
-  render   Render Model or Paper Space layout of DXF/DWG to crisp PNG preview (CleanCJKBackend)
+  new-gb        Create a GB/T standard DXF template (mech or arch/structural layers, CJK typeface metadata, border, title block)
+  inspect       Audit DXF or DWG geometry, DXF integrity, CJK style mapping, fake dimension overrides, near-miss gaps,
+                self-intersections, text/line/circle collisions, engineering lint, skipped-check disclosure, Paper Space
+                viewport scales, and optional ASCII layout helper map
+  batch-inspect Run compact summary inspection across multiple DXF/DWG files with optional full-log dump
+  crop          Export high-DPI vector (DXF/DWG) or raster (PNG/JPG) local detail crops and register visual_review_manifest.json
+  verify-review Validate visual_review_manifest.json delivery gate (blocks unverified or empty-fact sign-offs)
+  convert       Convert DXF <-> DWG using native AutoCAD accoreconsole.exe (2018~2026 auto-detected)
+  plot-pdf      Plot DXF/DWG to true vector PDF via native AutoCAD -PLOT (and optional PNG via pymupdf)
+  run-scr       Execute a .scr (or AutoLISP-calling) script on a DWG/DXF inside accoreconsole.exe
+  render        Render Model or Paper Space layout of DXF/DWG to crisp PNG preview (CleanCJKBackend, optional crop_box)
 """
 
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
+import glob
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -33,7 +40,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib import font_manager
 from matplotlib.patches import PathPatch
-from shapely.geometry import LineString, box as shapely_box
+from shapely.geometry import LineString, Point, box as shapely_box
 from shapely.strtree import STRtree
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
@@ -408,27 +415,48 @@ def create_gb_doc(
     sub_x = mid_x + (tx1 - mid_x) * 0.45
     msp.add_line((sub_x, ty0), (sub_x, ty1), dxfattribs={"layer": thin_lyr})
 
-    def add_label(text: str, x: float, y: float, h: float, align: str = "MIDDLE_CENTER") -> None:
+    def _est_text_w(text: str, h: float) -> float:
+        return sum(1.0 if ord(ch) > 127 else 0.58 for ch in (text or "")) * h
+
+    def add_label(
+        text: str,
+        x0_cell: float,
+        x1_cell: float,
+        yc: float,
+        h: float,
+        pad: float | None = None,
+    ) -> None:
+        """Place centered text using explicit MIDDLE_LEFT coordinates for cross-viewer stability."""
         from ezdxf.enums import TextEntityAlignment
-        t = msp.add_text(text, height=h, dxfattribs={"layer": txt_lyr, "style": "GB_TEXT"})
-        t.set_placement((x, y), align=getattr(TextEntityAlignment, align))
+
+        cell_w = max(x1_cell - x0_cell, 1e-3)
+        margin = (1.2 * scale) if pad is None else pad
+        avail_w = max(cell_w - 2.0 * margin, cell_w * 0.5)
+        est_w = _est_text_w(text, h)
+        eff_h = h
+        if est_w > avail_w and est_w > 1e-6:
+            eff_h = max(h * (avail_w / est_w), 1.6 * scale)
+            est_w = _est_text_w(text, eff_h)
+        x_left = x0_cell + max(margin, (cell_w - est_w) / 2.0)
+        t = msp.add_text(text, height=eff_h, dxfattribs={"layer": txt_lyr, "style": "GB_TEXT"})
+        t.set_placement((x_left, yc), align=TextEntityAlignment.MIDDLE_LEFT)
 
     th_s = 2.6 * scale
     th_m = 3.5 * scale
     th_l = 4.5 * scale
-    add_label(title, (tx0 + mid_x) / 2, (r2 + ty1) / 2, th_l)
-    add_label("图号", (tx0 + col_x) / 2, (r1 + r2) / 2, th_s)
-    add_label(dwg_no, (col_x + mid_x) / 2, (r1 + r2) / 2, th_m)
-    add_label("材料", (tx0 + col_x) / 2, (ty0 + r1) / 2, th_s)
-    add_label(material, (col_x + mid_x) / 2, (ty0 + r1) / 2, th_m)
+    add_label(title, tx0, mid_x, (r2 + ty1) / 2, th_l)
+    add_label("图号", tx0, col_x, (r1 + r2) / 2, th_s)
+    add_label(dwg_no, col_x, mid_x, (r1 + r2) / 2, th_m)
+    add_label("材料", tx0, col_x, (ty0 + r1) / 2, th_s)
+    add_label(material, col_x, mid_x, (ty0 + r1) / 2, th_m)
 
-    add_label("设计", (mid_x + sub_x) / 2, (r2 + ty1) / 2, th_s)
-    add_label(designer, (sub_x + tx1) / 2, (r2 + ty1) / 2, th_s)
-    add_label("比例", (mid_x + sub_x) / 2, (r1 + r2) / 2, th_s)
+    add_label("设计", mid_x, sub_x, (r2 + ty1) / 2, th_s)
+    add_label(designer, sub_x, tx1, (r2 + ty1) / 2, th_s)
+    add_label("比例", mid_x, sub_x, (r1 + r2) / 2, th_s)
     scale_label = f"1:{int(scale)}" if scale >= 1 and float(scale).is_integer() else f"{round(1 / scale, 2)}:1"
-    add_label(scale_label, (sub_x + tx1) / 2, (r1 + r2) / 2, th_m)
-    add_label("日期", (mid_x + sub_x) / 2, (ty0 + r1) / 2, th_s)
-    add_label(date_str, (sub_x + tx1) / 2, (ty0 + r1) / 2, th_s)
+    add_label(scale_label, sub_x, tx1, (r1 + r2) / 2, th_m)
+    add_label("日期", mid_x, sub_x, (ty0 + r1) / 2, th_s)
+    add_label(date_str, sub_x, tx1, (ty0 + r1) / 2, th_s)
 
     meta = {
         "sheet": sheet_key,
@@ -501,6 +529,66 @@ def _box_overlap(a: tuple[float, float, float, float], b: tuple[float, float, fl
     return (a[0] + pad < b[2] - pad) and (a[2] - pad > b[0] + pad) and (a[1] + pad < b[3] - pad) and (a[3] - pad > b[1] + pad)
 
 
+MAX_ENDPOINTS = 6000
+MAX_TEXT_BOXES = 3000
+MAX_COLLISION_LINES = 20000
+MAX_COLLISION_CIRCLES = 5000
+
+_LINT_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
+    ("code_identifier", re.compile(r"\b(?:Mr_neg|Mr_pos|M_env|w_max)\b"), "代码变量名漏入图面，请改用国标工程符号（如 Mr / 弯矩包络 M / ωmax）"),
+    ("english_engineering_leak", re.compile(r"\b(?:Beam|Node|Span|Draft)\b"), "英文工程词漏入中文施工图，请改用中文规范表达"),
+    ("todo_placeholder", re.compile(r"\b(?:TODO|TBD|FIXME)\b|Unit\s*:\s*mm", re.IGNORECASE), "存在未清理占位符或英文单位说明"),
+    ("draft_provenance", re.compile(r"旧稿|案例模板|暂填|待补|若干"), "存在草稿/偷懒占位词，正式图面应填实测/确切值"),
+    ("standalone_omit", re.compile(r"(?:^|[\s:：,，;；(（])(?:略|从略|见略)(?:$|[\s,，;；)）。.])"), "存在孤立“略/从略”偷懒标注"),
+    ("approx_symbol", re.compile(r"≈|约\s*\d"), "正式施工图出现估算符号（≈/约XX），请确认是否为精确值"),
+    ("unicode_minus", re.compile(r"\u2212"), "含 Unicode 负号 U+2212（宋体下易渲染为方框），请改用 ASCII '-'"),
+]
+
+
+def _scan_engineering_lint(doc: ezdxf.document.Drawing) -> list[dict[str, Any]]:
+    """Non-blocking scan for programming identifiers, draft words, and Unicode minus."""
+    findings: list[dict[str, Any]] = []
+    for ent in doc.entitydb.values():
+        if not ent.is_alive or ent.dxftype() not in ("TEXT", "MTEXT", "ATTRIB"):
+            continue
+        val = (ent.plain_text() if ent.dxftype() == "MTEXT" else (ent.dxf.text or "")).strip()
+        if not val:
+            continue
+        for rule, pat, hint in _LINT_PATTERNS:
+            m = pat.search(val)
+            if m:
+                findings.append({
+                    "rule": rule,
+                    "handle": ent.dxf.handle,
+                    "layer": ent.dxf.layer if ent.dxf.hasattr("layer") else "0",
+                    "matched": m.group(0),
+                    "sample": val[:40],
+                    "hint": hint,
+                })
+                if len(findings) >= 40:
+                    return findings
+    return findings
+
+
+def _is_bubble_label(
+    txt: str,
+    tb: tuple[float, float, float, float],
+    cx: float,
+    cy: float,
+    r: float,
+) -> bool:
+    """Return True if a short label is intentionally centered inside an axis/detail circle."""
+    clean = txt.strip()
+    if not clean or len(clean) > 5:
+        return False
+    x0, y0, x1, y1 = tb
+    tw, th = x1 - x0, y1 - y0
+    if r < th * 0.45:
+        return False
+    dist = math.hypot((x0 + x1) / 2.0 - cx, (y0 + y1) / 2.0 - cy)
+    return dist <= r * 0.48 and tw <= r * 2.25 and th <= r * 2.25
+
+
 def inspect_drawing(
     in_path: Path,
     accore: Path | None = None,
@@ -509,6 +597,7 @@ def inspect_drawing(
     dim_override_tol: float = 0.01,
     skip_text_overlap: bool = False,
     include_ascii_map: bool = False,
+    summary_only: bool = False,
 ) -> dict[str, Any]:
     in_path = in_path.resolve()
     if not in_path.is_file():
@@ -545,6 +634,9 @@ def inspect_drawing(
     endpoints: list[tuple[float, float, str, str]] = []
     text_boxes: list[tuple[str, str, tuple[float, float, float, float]]] = []
     collision_lines: list[tuple[str, str, LineString]] = []
+    collision_circles: list[tuple[str, str, float, float, float]] = []
+    skipped_checks: list[dict[str, Any]] = []
+    blind_spot_notices: list[str] = []
     min_x, min_y = math.inf, math.inf
     max_x, max_y = -math.inf, -math.inf
 
@@ -616,18 +708,18 @@ def inspect_drawing(
             expand_pt(cx + r, cy + r)
             if r > 1e-6 and layer not in ("图框标题栏", "剖面线", "剖面填充", "视口_不打印"):
                 if dxftype == "CIRCLE":
-                    a0, a1, segs = 0.0, 2.0 * math.pi, 16
+                    collision_circles.append((handle, layer, cx, cy, r))
                 else:
                     a0 = math.radians(float(e.dxf.start_angle))
                     a1 = math.radians(float(e.dxf.end_angle))
                     if a1 <= a0:
                         a1 += 2.0 * math.pi
                     segs = max(6, int((a1 - a0) / (2.0 * math.pi) * 16))
-                arc_pts = [
-                    (cx + r * math.cos(a0 + (a1 - a0) * k / segs), cy + r * math.sin(a0 + (a1 - a0) * k / segs))
-                    for k in range(segs + 1)
-                ]
-                collision_lines.append((handle, layer, LineString(arc_pts)))
+                    arc_pts = [
+                        (cx + r * math.cos(a0 + (a1 - a0) * k / segs), cy + r * math.sin(a0 + (a1 - a0) * k / segs))
+                        for k in range(segs + 1)
+                    ]
+                    collision_lines.append((handle, layer, LineString(arc_pts)))
 
         elif dxftype == "DIMENSION":
             try:
@@ -687,22 +779,33 @@ def inspect_drawing(
                 if st.dxf.font.lower().endswith((".ttf", ".ttc")) and not st.get_extended_font_data()[0]:
                     text_issues.append({"kind": "cjk_typeface_missing", "handle": ent.dxf.handle, "style": st_name})
 
-    # Near-miss endpoint gaps (between 1e-4 mm and near_miss_tol mm on structural/outline lines)
+    # Near-miss endpoint gaps using STRtree spatial index (between 1e-4 mm and near_miss_tol mm)
     near_miss_gaps: list[dict[str, Any]] = []
-    if len(endpoints) <= 2500:
-        for i in range(len(endpoints)):
-            x1, y1, h1, l1 = endpoints[i]
-            for j in range(i + 1, len(endpoints)):
-                if h1 == endpoints[j][2]:
+    if len(endpoints) > MAX_ENDPOINTS:
+        skipped_checks.append({
+            "check": "near_miss_gaps",
+            "reason": "exceeded_limit",
+            "count": len(endpoints),
+            "limit": MAX_ENDPOINTS,
+        })
+    elif endpoints:
+        pt_geoms = [Point(ep[0], ep[1]) for ep in endpoints]
+        pt_tree = STRtree(pt_geoms)
+        seen_gap_pairs: set[tuple[int, int]] = set()
+        for i, (x1, y1, h1, l1) in enumerate(endpoints):
+            qbox = shapely_box(x1 - near_miss_tol, y1 - near_miss_tol, x1 + near_miss_tol, y1 + near_miss_tol)
+            for idx in pt_tree.query(qbox, predicate="intersects"):
+                j = int(idx)
+                if j <= i:
                     continue
                 x2, y2, h2, l2 = endpoints[j]
-                dx = abs(x1 - x2)
-                if dx > near_miss_tol:
+                if h1 == h2:
                     continue
-                dy = abs(y1 - y2)
-                if dy > near_miss_tol:
+                pair = (i, j)
+                if pair in seen_gap_pairs:
                     continue
-                d = math.hypot(dx, dy)
+                seen_gap_pairs.add(pair)
+                d = math.hypot(x1 - x2, y1 - y2)
                 if 1e-4 < d <= near_miss_tol:
                     near_miss_gaps.append({
                         "handles": [h1, h2],
@@ -715,12 +818,25 @@ def inspect_drawing(
             if len(near_miss_gaps) >= 30:
                 break
 
-    # Approximate text bounding-box overlap check
+    # Approximate text bounding-box overlap check using STRtree
     text_overlaps: list[dict[str, Any]] = []
-    if not skip_text_overlap and len(text_boxes) <= 600:
-        for i in range(len(text_boxes)):
-            h1, t1, b1 = text_boxes[i]
-            for j in range(i + 1, len(text_boxes)):
+    if skip_text_overlap:
+        skipped_checks.append({"check": "text_overlaps", "reason": "skipped_by_flag"})
+    elif len(text_boxes) > MAX_TEXT_BOXES:
+        skipped_checks.append({
+            "check": "text_overlaps",
+            "reason": "exceeded_limit",
+            "count": len(text_boxes),
+            "limit": MAX_TEXT_BOXES,
+        })
+    elif len(text_boxes) >= 2:
+        tb_geoms = [shapely_box(*tb) for _, _, tb in text_boxes]
+        tb_tree = STRtree(tb_geoms)
+        for i, (h1, t1, b1) in enumerate(text_boxes):
+            for idx in tb_tree.query(tb_geoms[i], predicate="intersects"):
+                j = int(idx)
+                if j <= i:
+                    continue
                 h2, t2, b2 = text_boxes[j]
                 min_h = min(b1[3] - b1[1], b2[3] - b2[1])
                 if _box_overlap(b1, b2, pad=min_h * 0.08):
@@ -730,9 +846,25 @@ def inspect_drawing(
             if len(text_overlaps) >= 30:
                 break
 
-    # STRtree text-vs-line collision screening (catches labels crossing truss bars, leader lines, or dim extensions)
+    # STRtree text-vs-line collision screening
     text_line_collisions: list[dict[str, Any]] = []
-    if not skip_text_overlap and text_boxes and collision_lines and len(collision_lines) <= 5000:
+    if skip_text_overlap:
+        skipped_checks.append({"check": "text_line_collisions", "reason": "skipped_by_flag"})
+    elif len(collision_lines) > MAX_COLLISION_LINES:
+        skipped_checks.append({
+            "check": "text_line_collisions",
+            "reason": "exceeded_limit",
+            "count": len(collision_lines),
+            "limit": MAX_COLLISION_LINES,
+        })
+    elif len(text_boxes) > MAX_TEXT_BOXES:
+        skipped_checks.append({
+            "check": "text_line_collisions",
+            "reason": "text_boxes_exceeded_limit",
+            "count": len(text_boxes),
+            "limit": MAX_TEXT_BOXES,
+        })
+    elif text_boxes and collision_lines:
         line_geoms = [ln for _, _, ln in collision_lines]
         tree = STRtree(line_geoms)
         for h_txt, txt_val, (x0, y0, x1, y1) in text_boxes:
@@ -758,6 +890,83 @@ def inspect_drawing(
                         break
             if len(text_line_collisions) >= 40:
                 break
+
+    # STRtree text-vs-circle collision screening (catches titles overlapping axis/detail bubbles)
+    text_circle_collisions: list[dict[str, Any]] = []
+    if skip_text_overlap:
+        skipped_checks.append({"check": "text_circle_collisions", "reason": "skipped_by_flag"})
+    elif len(collision_circles) > MAX_COLLISION_CIRCLES:
+        skipped_checks.append({
+            "check": "text_circle_collisions",
+            "reason": "exceeded_limit",
+            "count": len(collision_circles),
+            "limit": MAX_COLLISION_CIRCLES,
+        })
+    elif len(text_boxes) > MAX_TEXT_BOXES:
+        skipped_checks.append({
+            "check": "text_circle_collisions",
+            "reason": "text_boxes_exceeded_limit",
+            "count": len(text_boxes),
+            "limit": MAX_TEXT_BOXES,
+        })
+    elif text_boxes and collision_circles:
+        circ_disks = [Point(cx, cy).buffer(r, resolution=16) for _, _, cx, cy, r in collision_circles]
+        circ_tree = STRtree(circ_disks)
+        for h_txt, txt_val, tb in text_boxes:
+            x0, y0, x1, y1 = tb
+            tb_h = max(y1 - y0, 0.1)
+            shrink = tb_h * 0.08
+            if (x1 - x0) <= 2 * shrink or (y1 - y0) <= 2 * shrink:
+                core = shapely_box(x0, y0, x1, y1)
+            else:
+                core = shapely_box(x0 + shrink, y0 + shrink, x1 - shrink, y1 - shrink)
+            for idx in circ_tree.query(core, predicate="intersects"):
+                hc, lyr, cx, cy, r = collision_circles[int(idx)]
+                disk = circ_disks[int(idx)]
+                is_small_bubble = r <= max(tb_h * 3.5, 15.0)
+                if is_small_bubble:
+                    if _is_bubble_label(txt_val, tb, cx, cy, r):
+                        continue
+                    inter = core.intersection(disk)
+                    if not inter.is_empty and getattr(inter, "area", 0.0) > tb_h * tb_h * 0.04:
+                        text_circle_collisions.append({
+                            "text_handle": h_txt,
+                            "text": txt_val,
+                            "circle_handle": hc,
+                            "circle_layer": lyr,
+                            "circle_center": [round(cx, 2), round(cy, 2)],
+                            "circle_radius": round(r, 2),
+                            "kind": "bubble_disk_overlap",
+                        })
+                else:
+                    inter = core.intersection(disk.boundary)
+                    if not inter.is_empty and getattr(inter, "length", 0.0) > tb_h * 0.18:
+                        text_circle_collisions.append({
+                            "text_handle": h_txt,
+                            "text": txt_val,
+                            "circle_handle": hc,
+                            "circle_layer": lyr,
+                            "circle_center": [round(cx, 2), round(cy, 2)],
+                            "circle_radius": round(r, 2),
+                            "kind": "circle_ring_crossing",
+                        })
+                if len(text_circle_collisions) >= 40:
+                    break
+            if len(text_circle_collisions) >= 40:
+                break
+
+    engineering_lint = _scan_engineering_lint(doc)
+
+    # Explicit blind-spot disclosure so callers never mistake no-op checks for verified pass
+    dim_count = int(entity_counts.get("DIMENSION", 0))
+    if dim_count == 0:
+        blind_spot_notices.append(
+            "Native DIMENSION entity count is 0 (likely self-drawn LINE+TEXT dimensions); "
+            "dimension_override_mismatches did not validate displayed dimension values."
+        )
+    if skipped_checks:
+        names = ", ".join(s["check"] for s in skipped_checks)
+        blind_spot_notices.append(f"Skipped checks due to limits or flags: {names}.")
 
     # Paper Space viewport scale report (critical for multi-scale A3 sheets: 1:600/1:100/1:50/1:20/1:10/1:5)
     viewport_scales: list[dict[str, Any]] = []
@@ -807,9 +1016,19 @@ def inspect_drawing(
         len(near_miss_gaps)
         + len(text_overlaps)
         + len(text_line_collisions)
+        + len(text_circle_collisions)
         + len(text_issues)
+        + len(engineering_lint)
         + len(auditor.fixes)
     )
+
+    check_stats = {
+        "text_count": len(text_boxes),
+        "line_count": len(collision_lines),
+        "circle_count": len(collision_circles),
+        "endpoint_count": len(endpoints),
+        "dimension_count": dim_count,
+    }
 
     result_dict: dict[str, Any] = {
         "ok": True,
@@ -820,6 +1039,9 @@ def inspect_drawing(
         "total_entities": sum(entity_counts.values()),
         "entity_counts": dict(entity_counts.most_common()),
         "layer_counts": dict(layer_counts.most_common()),
+        "check_stats": check_stats,
+        "skipped_checks": skipped_checks,
+        "blind_spot_notices": blind_spot_notices,
         "text_styles": styles,
         "viewport_scales": viewport_scales,
         "bbox": bbox,
@@ -834,7 +1056,10 @@ def inspect_drawing(
             "near_miss_gaps": len(near_miss_gaps),
             "text_overlaps": len(text_overlaps),
             "text_line_collisions": len(text_line_collisions),
+            "text_circle_collisions": len(text_circle_collisions),
             "text_issues": len(text_issues),
+            "engineering_lint": len(engineering_lint),
+            "skipped_checks": len(skipped_checks),
             "all_clean": all_clean,
             "warnings_count": warnings_count,
         },
@@ -850,7 +1075,9 @@ def inspect_drawing(
             "near_miss_gaps": near_miss_gaps[:15],
             "text_overlaps": text_overlaps[:15],
             "text_line_collisions": text_line_collisions[:20],
+            "text_circle_collisions": text_circle_collisions[:20],
             "text_issues": text_issues[:15],
+            "engineering_lint": engineering_lint[:20],
         },
     }
 
@@ -887,9 +1114,10 @@ def inspect_drawing(
                     _plot_pt(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, ".")
 
         warn_handles = {item["text_handle"] for item in text_line_collisions}
+        warn_handles.update(item["text_handle"] for item in text_circle_collisions)
         for item in text_overlaps:
-            warn_handles.add(item.get("a_handle", ""))
-            warn_handles.add(item.get("b_handle", ""))
+            for h in item.get("handles", []):
+                warn_handles.add(h)
 
         for h_txt, _, (tx0, ty0, tx1, ty1) in text_boxes:
             cx, cy = (tx0 + tx1) / 2.0, (ty0 + ty1) / 2.0
@@ -916,6 +1144,22 @@ def inspect_drawing(
         }
         result_dict["ascii_map"] = lines_ascii
 
+    if summary_only:
+        compact_issues = {k: v[:5] for k, v in result_dict["issues"].items() if v}
+        compact: dict[str, Any] = {
+            "ok": True,
+            "file": result_dict["file"],
+            "dxf_version": result_dict["dxf_version"],
+            "units_mm_ok": result_dict["units_mm_ok"],
+            "total_entities": result_dict["total_entities"],
+            "check_stats": check_stats,
+            "skipped_checks": skipped_checks,
+            "blind_spot_notices": blind_spot_notices,
+            "quality_gates": result_dict["quality_gates"],
+            "non_empty_issues": compact_issues,
+        }
+        return compact
+
     return result_dict
 
 
@@ -936,6 +1180,7 @@ def render_drawing(
     bg: str = "#FFFFFF",
     layout_name: str | None = None,
     accore: Path | None = None,
+    crop_box: tuple[float, float, float, float] | None = None,
 ) -> dict[str, Any]:
     in_path = in_path.resolve()
     out_path = out_path.resolve()
@@ -959,7 +1204,16 @@ def render_drawing(
 
     target_layout = doc.layouts.get(layout_name) if layout_name else doc.modelspace()
     _configure_cjk_matplotlib()
-    fig = plt.figure(figsize=(11.69, 8.27), dpi=dpi)
+    if crop_box is not None:
+        cx0, cy0, cx1, cy1 = [float(v) for v in crop_box]
+        if cx1 <= cx0 or cy1 <= cy0:
+            raise ValueError(f"Invalid crop_box (expected x0<x1, y0<y1): {crop_box}")
+        aspect = max(0.25, min(4.0, (cx1 - cx0) / (cy1 - cy0)))
+        fig_w = 10.0 if aspect >= 1.0 else 10.0 * aspect
+        fig_h = 10.0 / aspect if aspect >= 1.0 else 10.0
+        fig = plt.figure(figsize=(fig_w, fig_h), dpi=dpi)
+    else:
+        fig = plt.figure(figsize=(11.69, 8.27), dpi=dpi)
     ax = fig.add_axes([0.02, 0.02, 0.96, 0.96])
     fig.patch.set_facecolor(bg)
     ax.set_facecolor(bg)
@@ -1026,11 +1280,14 @@ def render_drawing(
     out = CleanCJKBackend(ax)
     Frontend(ctx, out, config=cfg).draw_layout(target_layout, finalize=True)
     ax.set_aspect("equal", adjustable="box")
+    if crop_box is not None:
+        ax.set_xlim(float(crop_box[0]), float(crop_box[2]))
+        ax.set_ylim(float(crop_box[1]), float(crop_box[3]))
     ax.axis("off")
     fig.savefig(str(out_path), dpi=dpi, facecolor=bg, bbox_inches="tight", pad_inches=0.08)
     plt.close(fig)
 
-    return {
+    res_out: dict[str, Any] = {
         "ok": out_path.is_file(),
         "input": str(in_path),
         "layout": target_layout.name,
@@ -1038,6 +1295,9 @@ def render_drawing(
         "size_bytes": out_path.stat().st_size if out_path.is_file() else 0,
         "dpi": dpi,
     }
+    if crop_box is not None:
+        res_out["crop_box"] = [float(v) for v in crop_box]
+    return res_out
 
 
 def plot_pdf_native(
@@ -1170,6 +1430,288 @@ def plot_pdf_native(
     return out_dict
 
 
+_GENERIC_FACTS = {
+    "ok", "pass", "passed", "good", "looks good", "no issue", "no issues", "lgtm", "clean",
+    "通过", "无问题", "正常", "合格", "没问题", "已核对", "已检查", "已查看",
+}
+
+
+def register_visual_review_entries(
+    manifest_path: Path,
+    entries: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Create or update visual_review_manifest.json, resetting newly exported images to UNVERIFIED."""
+    manifest_path = manifest_path.resolve()
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    if manifest_path.is_file():
+        try:
+            data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except Exception:
+            data = {"schema_version": 1, "items": []}
+    else:
+        data = {"schema_version": 1, "items": []}
+
+    items = data.get("items", [])
+    by_img = {str(Path(it["image"]).resolve()): idx for idx, it in enumerate(items) if it.get("image")}
+
+    for ent in entries:
+        img_abs = str(Path(ent["image"]).resolve())
+        rec = {
+            "image": img_abs,
+            "name": ent.get("name", Path(img_abs).stem),
+            "source": str(ent.get("source", "")),
+            "region": ent.get("region", ""),
+            "kind": ent.get("kind", "cad_crop"),
+            "status": "UNVERIFIED",
+            "visible_facts": "",
+            "severity": "",
+            "issues_found": [],
+            "vision_error": "",
+            "updated_at": now_iso,
+        }
+        if img_abs in by_img:
+            items[by_img[img_abs]] = rec
+        else:
+            by_img[img_abs] = len(items)
+            items.append(rec)
+
+    data["schema_version"] = 1
+    data["updated_at"] = now_iso
+    data["items"] = items
+    manifest_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"manifest": str(manifest_path), "total_items": len(items), "registered": len(entries)}
+
+
+def _parse_box_spec(spec: str) -> dict[str, Any]:
+    """Parse 'name:x0,y0,x1,y1' or 'x0,y0,x1,y1' into a crop box dict."""
+    if ":" in spec:
+        name, coords = spec.split(":", 1)
+    else:
+        name, coords = "crop", spec
+    vals = [float(v.strip()) for v in coords.split(",")]
+    if len(vals) != 4:
+        raise ValueError(f"Expected 4 numbers x0,y0,x1,y1 in '{spec}'")
+    return {"name": name.strip() or "crop", "box": vals}
+
+
+def crop_drawing(
+    in_path: Path,
+    out_dir: Path,
+    boxes: list[dict[str, Any]],
+    *,
+    dpi: int = 260,
+    bg: str = "#FFFFFF",
+    layout_name: str | None = None,
+    coord_mode: str = "auto",
+    manifest_path: Path | None = None,
+    accore: Path | None = None,
+) -> dict[str, Any]:
+    """Export local high-resolution crops from DXF/DWG (vector) or PNG/JPG (raster) and update manifest."""
+    in_path = in_path.resolve()
+    out_dir = out_dir.resolve()
+    if not in_path.is_file():
+        raise FileNotFoundError(f"Input file not found: {in_path}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if not boxes:
+        raise ValueError("At least one crop box is required.")
+
+    ext = in_path.suffix.lower()
+    is_vector = ext in (".dxf", ".dwg")
+    outputs: list[dict[str, Any]] = []
+    manifest_entries: list[dict[str, Any]] = []
+
+    if is_vector:
+        for idx, spec in enumerate(boxes):
+            name = str(spec.get("name") or f"crop_{idx + 1}")
+            safe_name = re.sub(r"[^\w\-.]+", "_", name).strip("_") or f"crop_{idx + 1}"
+            bx = tuple(float(v) for v in spec["box"])
+            out_png = out_dir / f"crop_{in_path.stem}_{safe_name}.png"
+            r = render_drawing(
+                in_path,
+                out_png,
+                dpi=dpi,
+                bg=bg,
+                layout_name=layout_name,
+                accore=accore,
+                crop_box=(bx[0], bx[1], bx[2], bx[3]),
+            )
+            outputs.append({"name": name, "output": str(out_png), "ok": r.get("ok", False), "crop_box": list(bx)})
+            if r.get("ok", False):
+                manifest_entries.append({
+                    "image": str(out_png),
+                    "name": name,
+                    "source": str(in_path),
+                    "region": f"dxf_box={list(bx)}",
+                    "kind": "cad_vector_crop",
+                })
+    else:
+        from PIL import Image
+
+        with Image.open(str(in_path)) as im:
+            W, H = im.size
+            for idx, spec in enumerate(boxes):
+                name = str(spec.get("name") or f"crop_{idx + 1}")
+                safe_name = re.sub(r"[^\w\-.]+", "_", name).strip("_") or f"crop_{idx + 1}"
+                x0, y0, x1, y1 = [float(v) for v in spec["box"]]
+                mode = coord_mode
+                if mode == "auto":
+                    mode = "norm" if (0.0 <= x0 <= 1.0 and 0.0 <= y0 <= 1.0 and 0.0 < x1 <= 1.0 and 0.0 < y1 <= 1.0) else "px"
+                if mode == "norm":
+                    px_box = (int(round(x0 * W)), int(round(y0 * H)), int(round(x1 * W)), int(round(y1 * H)))
+                else:
+                    px_box = (int(round(x0)), int(round(y0)), int(round(x1)), int(round(y1)))
+                px_box = (
+                    max(0, min(W - 1, px_box[0])),
+                    max(0, min(H - 1, px_box[1])),
+                    max(1, min(W, px_box[2])),
+                    max(1, min(H, px_box[3])),
+                )
+                if px_box[2] <= px_box[0] or px_box[3] <= px_box[1]:
+                    raise ValueError(f"Empty raster crop box for '{name}': {px_box}")
+                cropped = im.crop(px_box)
+                out_png = out_dir / f"crop_{in_path.stem}_{safe_name}.png"
+                cropped.save(str(out_png))
+                outputs.append({"name": name, "output": str(out_png), "ok": out_png.is_file(), "px_box": list(px_box)})
+                manifest_entries.append({
+                    "image": str(out_png),
+                    "name": name,
+                    "source": str(in_path),
+                    "region": f"px_box={list(px_box)}",
+                    "kind": "raster_crop",
+                })
+
+    mf_path = manifest_path or (out_dir / "visual_review_manifest.json")
+    mf_info = register_visual_review_entries(mf_path, manifest_entries)
+    return {
+        "ok": all(o["ok"] for o in outputs),
+        "input": str(in_path),
+        "out_dir": str(out_dir),
+        "crops": outputs,
+        **mf_info,
+        "reminder": "Ensure crops cover dense nodes, view titles/axis bubbles, and rightmost table/note borders; inspect one image at a time.",
+    }
+
+
+def verify_review_manifest(manifest_path: Path, *, min_fact_chars: int = 15) -> dict[str, Any]:
+    """Validate visual_review_manifest.json delivery gate."""
+    manifest_path = manifest_path.resolve()
+    if not manifest_path.is_file():
+        return {"ok": False, "error": f"Manifest file not found: {manifest_path}"}
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    items = data.get("items", [])
+    if not items:
+        return {"ok": False, "error": "Manifest contains zero items.", "manifest": str(manifest_path)}
+
+    counts = Counter()
+    failures: list[dict[str, Any]] = []
+    for idx, it in enumerate(items):
+        status = str(it.get("status", "UNVERIFIED")).strip().upper()
+        img = str(it.get("image", ""))
+        name = str(it.get("name", f"item_{idx}"))
+        counts[status] += 1
+
+        if not img or not Path(img).is_file():
+            failures.append({"name": name, "reason": "image_missing", "image": img})
+            continue
+
+        if status in ("VERIFIED_PASS", "VERIFIED_ISSUES"):
+            facts = str(it.get("visible_facts", "")).strip()
+            if len(facts) < min_fact_chars or facts.lower() in _GENERIC_FACTS:
+                failures.append({
+                    "name": name,
+                    "status": status,
+                    "reason": f"visible_facts too short or generic (need >= {min_fact_chars} chars describing concrete geometry/text)",
+                })
+        elif status == "UNVERIFIED_NO_VISION":
+            err = str(it.get("vision_error", "")).strip()
+            if len(err) < 8:
+                failures.append({
+                    "name": name,
+                    "status": status,
+                    "reason": "UNVERIFIED_NO_VISION requires verbatim non-empty vision_error (>= 8 chars)",
+                })
+        else:
+            failures.append({
+                "name": name,
+                "status": status,
+                "reason": "Item is UNVERIFIED or has invalid status (must inspect or record genuine vision_error)",
+            })
+
+    ok = len(failures) == 0 and counts.get("UNVERIFIED", 0) == 0
+    return {
+        "ok": ok,
+        "manifest": str(manifest_path),
+        "total": len(items),
+        "status_counts": dict(counts),
+        "failures": failures,
+    }
+
+
+def batch_inspect_drawings(
+    inputs: list[str],
+    *,
+    accore: Path | None = None,
+    near_miss_tol: float = 0.5,
+    log_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Run compact summary inspection across multiple DXF/DWG paths or globs, optionally dumping full JSON logs."""
+    files: list[Path] = []
+    for raw in inputs:
+        p = Path(raw)
+        if p.is_dir():
+            files.extend(sorted(p.glob("*.dxf")))
+            files.extend(sorted(p.glob("*.dwg")))
+        elif any(ch in raw for ch in "*?[]"):
+            files.extend(sorted(Path(m) for m in glob.glob(raw)))
+        else:
+            files.append(p)
+    unique_files = list(dict.fromkeys(f.resolve() for f in files))
+    if not unique_files:
+        return {"ok": False, "error": "No DXF/DWG files matched inputs."}
+
+    if log_dir is not None:
+        log_dir = log_dir.resolve()
+        log_dir.mkdir(parents=True, exist_ok=True)
+
+    summaries: list[dict[str, Any]] = []
+    all_ok = True
+    all_clean = True
+    for fp in unique_files:
+        full_res = inspect_drawing(fp, accore=accore, near_miss_tol=near_miss_tol, summary_only=False)
+        if log_dir is not None:
+            (log_dir / f"{fp.stem}_inspect.json").write_text(
+                json.dumps(full_res, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        if not full_res.get("ok"):
+            all_ok = False
+            all_clean = False
+            summaries.append({"file": str(fp), "ok": False, "error": full_res.get("error", "inspect failed")})
+            continue
+        qg = full_res["quality_gates"]
+        if not qg.get("all_clean", False):
+            all_clean = False
+        summaries.append({
+            "file": str(fp),
+            "ok": True,
+            "all_clean": qg["all_clean"],
+            "warnings_count": qg["warnings_count"],
+            "check_stats": full_res["check_stats"],
+            "skipped_checks": full_res["skipped_checks"],
+            "blind_spot_notices": full_res["blind_spot_notices"],
+            "quality_gates": qg,
+            "non_empty_issues": {k: v[:5] for k, v in full_res["issues"].items() if v},
+        })
+
+    return {
+        "ok": all_ok,
+        "all_clean": all_clean,
+        "file_count": len(unique_files),
+        "log_dir": str(log_dir) if log_dir else None,
+        "files": summaries,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="AutoCAD 2018+ & ezdxf deterministic CAD bridge")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -1190,7 +1732,30 @@ def main() -> int:
     p_ins.add_argument("--accore", default=None)
     p_ins.add_argument("--near-miss-tol", type=float, default=0.5)
     p_ins.add_argument("--skip-text-overlap", action="store_true")
-    p_ins.add_argument("--ascii-map", action="store_true", help="Include 60x20 ASCII layout map for text-only AI")
+    p_ins.add_argument("--ascii-map", action="store_true", help="Include 60x20 ASCII layout helper map (never replaces vision)")
+    p_ins.add_argument("--summary", action="store_true", help="Compact summary output with quality_gates and non-empty issues only")
+
+    p_bins = sub.add_parser("batch-inspect")
+    p_bins.add_argument("files", nargs="+", help="DXF/DWG paths, directories, or globs")
+    p_bins.add_argument("--accore", default=None)
+    p_bins.add_argument("--near-miss-tol", type=float, default=0.5)
+    p_bins.add_argument("--log-dir", default=None, help="Optional directory to dump full per-file JSON reports")
+
+    p_crop = sub.add_parser("crop")
+    p_crop.add_argument("--in", dest="inp", required=True, help="Input .dxf, .dwg, .png, or .jpg")
+    p_crop.add_argument("--out-dir", required=True, help="Output directory for crop PNGs")
+    p_crop.add_argument("--box", action="append", default=[], help="Crop spec 'name:x0,y0,x1,y1' (repeatable)")
+    p_crop.add_argument("--boxes-json", default=None, help="Optional JSON file listing [{name, box:[x0,y0,x1,y1]}]")
+    p_crop.add_argument("--coord-mode", default="auto", choices=["auto", "norm", "px"], help="Raster box coordinate mode")
+    p_crop.add_argument("--dpi", type=int, default=260)
+    p_crop.add_argument("--bg", default="#FFFFFF")
+    p_crop.add_argument("--layout", default=None)
+    p_crop.add_argument("--manifest", default=None, help="Path to visual_review_manifest.json")
+    p_crop.add_argument("--accore", default=None)
+
+    p_vr = sub.add_parser("verify-review")
+    p_vr.add_argument("manifest", help="Path to visual_review_manifest.json")
+    p_vr.add_argument("--min-fact-chars", type=int, default=15)
 
     p_conv = sub.add_parser("convert")
     p_conv.add_argument("--in", dest="inp", required=True)
@@ -1220,6 +1785,7 @@ def main() -> int:
     p_ren.add_argument("--dpi", type=int, default=220)
     p_ren.add_argument("--bg", default="#FFFFFF")
     p_ren.add_argument("--layout", default=None)
+    p_ren.add_argument("--crop", default=None, help="Optional DXF vector crop 'x0,y0,x1,y1'")
     p_ren.add_argument("--accore", default=None)
 
     args = parser.parse_args()
@@ -1246,7 +1812,37 @@ def main() -> int:
                 near_miss_tol=args.near_miss_tol,
                 skip_text_overlap=args.skip_text_overlap,
                 include_ascii_map=args.ascii_map,
+                summary_only=args.summary,
             )
+        elif args.cmd == "batch-inspect":
+            result = batch_inspect_drawings(
+                args.files,
+                accore=Path(args.accore) if args.accore else None,
+                near_miss_tol=args.near_miss_tol,
+                log_dir=Path(args.log_dir) if args.log_dir else None,
+            )
+        elif args.cmd == "crop":
+            box_list: list[dict[str, Any]] = []
+            if args.boxes_json:
+                raw_b = json.loads(Path(args.boxes_json).read_text(encoding="utf-8"))
+                if isinstance(raw_b, dict) and "boxes" in raw_b:
+                    raw_b = raw_b["boxes"]
+                box_list.extend(raw_b)
+            for bspec in args.box:
+                box_list.append(_parse_box_spec(bspec))
+            result = crop_drawing(
+                Path(args.inp),
+                Path(args.out_dir),
+                box_list,
+                dpi=args.dpi,
+                bg=args.bg,
+                layout_name=args.layout,
+                coord_mode=args.coord_mode,
+                manifest_path=Path(args.manifest) if args.manifest else None,
+                accore=Path(args.accore) if args.accore else None,
+            )
+        elif args.cmd == "verify-review":
+            result = verify_review_manifest(Path(args.manifest), min_fact_chars=args.min_fact_chars)
         elif args.cmd == "convert":
             result = _convert_file(
                 Path(args.inp),
@@ -1271,6 +1867,12 @@ def main() -> int:
             result = _run_accore_script(Path(args.inp).resolve(), scr_text, accore=_find_accore(args.accore))
             result["ok"] = result["returncode"] == 0
         elif args.cmd == "render":
+            cb = None
+            if args.crop:
+                vals = [float(v.strip()) for v in args.crop.split(",")]
+                if len(vals) != 4:
+                    raise ValueError(f"Expected 4 floats for --crop: {args.crop}")
+                cb = (vals[0], vals[1], vals[2], vals[3])
             result = render_drawing(
                 Path(args.inp),
                 Path(args.out),
@@ -1278,6 +1880,7 @@ def main() -> int:
                 bg=args.bg,
                 layout_name=args.layout,
                 accore=Path(args.accore) if args.accore else None,
+                crop_box=cb,
             )
         else:
             raise ValueError(f"Unknown command: {args.cmd}")

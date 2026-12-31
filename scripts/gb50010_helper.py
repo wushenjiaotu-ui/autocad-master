@@ -10,15 +10,15 @@ from __future__ import annotations
 import math
 from typing import Any
 
-# GB 50010-2010(2015) Table 4.1.4 (N/mm2 = MPa)
+# GB 50010-2010(2015) Table 4.1.3 & Table 4.1.4 (N/mm2 = MPa)
 CONCRETE_GRADES: dict[str, dict[str, float]] = {
-    "C20": {"fc": 9.6,  "ft": 1.10, "Ec": 2.55e4, "alpha1": 1.0, "beta1": 0.80},
-    "C25": {"fc": 11.9, "ft": 1.27, "Ec": 2.80e4, "alpha1": 1.0, "beta1": 0.80},
-    "C30": {"fc": 14.3, "ft": 1.43, "Ec": 3.00e4, "alpha1": 1.0, "beta1": 0.80},
-    "C35": {"fc": 16.7, "ft": 1.57, "Ec": 3.15e4, "alpha1": 1.0, "beta1": 0.80},
-    "C40": {"fc": 19.1, "ft": 1.71, "Ec": 3.25e4, "alpha1": 1.0, "beta1": 0.80},
-    "C45": {"fc": 21.1, "ft": 1.80, "Ec": 3.35e4, "alpha1": 1.0, "beta1": 0.80},
-    "C50": {"fc": 23.1, "ft": 1.89, "Ec": 3.45e4, "alpha1": 1.0, "beta1": 0.80},
+    "C20": {"fc": 9.6,  "ft": 1.10, "ftk": 1.54, "Ec": 2.55e4, "alpha1": 1.0, "beta1": 0.80},
+    "C25": {"fc": 11.9, "ft": 1.27, "ftk": 1.78, "Ec": 2.80e4, "alpha1": 1.0, "beta1": 0.80},
+    "C30": {"fc": 14.3, "ft": 1.43, "ftk": 2.01, "Ec": 3.00e4, "alpha1": 1.0, "beta1": 0.80},
+    "C35": {"fc": 16.7, "ft": 1.57, "ftk": 2.20, "Ec": 3.15e4, "alpha1": 1.0, "beta1": 0.80},
+    "C40": {"fc": 19.1, "ft": 1.71, "ftk": 2.39, "Ec": 3.25e4, "alpha1": 1.0, "beta1": 0.80},
+    "C45": {"fc": 21.1, "ft": 1.80, "ftk": 2.51, "Ec": 3.35e4, "alpha1": 1.0, "beta1": 0.80},
+    "C50": {"fc": 23.1, "ft": 1.89, "ftk": 2.64, "Ec": 3.45e4, "alpha1": 1.0, "beta1": 0.80},
 }
 
 # GB 50010-2010(2015) Table 4.2.3-1 (N/mm2 = MPa)
@@ -69,6 +69,15 @@ def suggest_rebar_options(
     return options[:6]
 
 
+def effective_depth_h0(
+    h_mm: float,
+    a_s_mm: float = 40.0,
+    top_crossing_drop_mm: float = 0.0,
+) -> float:
+    """Compute effective section depth h0 accounting for optional main/secondary top-bar crossing drop."""
+    return float(h_mm) - float(a_s_mm) - max(0.0, float(top_crossing_drop_mm))
+
+
 def design_rect_beam_flexure(
     M_kNm: float,
     b_mm: float,
@@ -77,6 +86,7 @@ def design_rect_beam_flexure(
     rebar: str = "HRB400",
     a_s_mm: float = 40.0,
     c_mm: float = 25.0,
+    top_crossing_drop_mm: float = 0.0,
 ) -> dict[str, Any]:
     """Single-reinforced rectangular RC beam flexural design per GB 50010-2010(2015) Section 6.2.10."""
     c_key, s_key = concrete.upper(), rebar.upper()
@@ -86,14 +96,15 @@ def design_rect_beam_flexure(
         return {"ok": False, "error": f"Unsupported rebar grade '{rebar}'. Supported: {list(REBAR_GRADES)}"}
     if M_kNm < 0:
         return {"ok": False, "error": f"M_kNm must be >= 0 (got {M_kNm})"}
-    if b_mm <= 0 or h_mm <= 0 or a_s_mm < 0 or (h_mm - a_s_mm) <= 0:
-        return {"ok": False, "error": f"Invalid beam geometry: b={b_mm}, h={h_mm}, a_s={a_s_mm}"}
+    eff_as = a_s_mm + max(0.0, float(top_crossing_drop_mm))
+    if b_mm <= 0 or h_mm <= 0 or eff_as < 0 or (h_mm - eff_as) <= 0:
+        return {"ok": False, "error": f"Invalid beam geometry: b={b_mm}, h={h_mm}, a_s={eff_as}"}
     mat_c = CONCRETE_GRADES[c_key]
     mat_s = REBAR_GRADES[s_key]
     fc, ft, alpha1, beta1 = mat_c["fc"], mat_c["ft"], mat_c["alpha1"], mat_c["beta1"]
     fy, xi_b = mat_s["fy"], mat_s["xi_b"]
 
-    h0 = h_mm - a_s_mm
+    h0 = h_mm - eff_as
     M_Nmm = M_kNm * 1e6
     alpha_s = M_Nmm / (alpha1 * fc * b_mm * h0 * h0)
     alpha_s_max = xi_b * (1.0 - 0.5 * xi_b)
@@ -220,6 +231,393 @@ def design_rect_beam_shear(
         "s_max_mm": s_max_mm,
         "s_ok": s_ok,
     }
+
+
+def design_t_beam_flexure(
+    M_kNm: float,
+    b_mm: float,
+    h_mm: float,
+    bf_prime_mm: float,
+    hf_prime_mm: float,
+    concrete: str = "C30",
+    rebar: str = "HRB400",
+    a_s_mm: float = 40.0,
+    c_mm: float = 25.0,
+) -> dict[str, Any]:
+    """Midspan single-reinforced T-beam flexural design per GB 50010-2010(2015) Section 6.2.11."""
+    c_key, s_key = concrete.upper(), rebar.upper()
+    if c_key not in CONCRETE_GRADES or s_key not in REBAR_GRADES:
+        return {"ok": False, "error": f"Unsupported concrete '{concrete}' or rebar '{rebar}'"}
+    if M_kNm < 0 or b_mm <= 0 or h_mm <= 0 or bf_prime_mm < b_mm or hf_prime_mm <= 0 or (h_mm - a_s_mm) <= 0:
+        return {"ok": False, "error": "Invalid T-beam dimensions or negative M_kNm"}
+
+    mat_c = CONCRETE_GRADES[c_key]
+    mat_s = REBAR_GRADES[s_key]
+    fc, ft, alpha1 = mat_c["fc"], mat_c["ft"], mat_c["alpha1"]
+    fy, xi_b = mat_s["fy"], mat_s["xi_b"]
+
+    h0 = h_mm - a_s_mm
+    M_Nmm = M_kNm * 1e6
+    Mf_lim = alpha1 * fc * bf_prime_mm * hf_prime_mm * (h0 - 0.5 * hf_prime_mm)
+    alpha_s_max = xi_b * (1.0 - 0.5 * xi_b)
+
+    if M_Nmm <= Mf_lim:
+        t_type = "Type-I"
+        alpha_s = M_Nmm / (alpha1 * fc * bf_prime_mm * h0 * h0)
+        if alpha_s > alpha_s_max:
+            return {"ok": False, "t_type": t_type, "error": f"alpha_s={alpha_s:.4f} > alpha_s_max={alpha_s_max:.4f}"}
+        xi = 1.0 - math.sqrt(1.0 - 2.0 * alpha_s)
+        x_mm = xi * h0
+        gamma_s = 1.0 - 0.5 * xi
+        As_calc = M_Nmm / (fy * gamma_s * h0)
+    else:
+        t_type = "Type-II"
+        M1 = alpha1 * fc * (bf_prime_mm - b_mm) * hf_prime_mm * (h0 - 0.5 * hf_prime_mm)
+        M2 = M_Nmm - M1
+        alpha_s = M2 / (alpha1 * fc * b_mm * h0 * h0)
+        if alpha_s > alpha_s_max:
+            return {
+                "ok": False,
+                "t_type": t_type,
+                "error": f"Web alpha_s={alpha_s:.4f} > alpha_s_max={alpha_s_max:.4f} (needs double rebar or deeper beam)",
+                "alpha_s": round(alpha_s, 4),
+                "alpha_s_max": round(alpha_s_max, 4),
+            }
+        xi = 1.0 - math.sqrt(1.0 - 2.0 * alpha_s)
+        x_mm = xi * h0
+        As_calc = (alpha1 * fc * (bf_prime_mm - b_mm) * hf_prime_mm + alpha1 * fc * b_mm * x_mm) / fy
+
+    # GB 50010 Clause 8.5.1: min reinforcement ratio for T-beam with compression flange uses web b * h
+    rho_min = max(0.002, 0.45 * ft / fy)
+    As_min = rho_min * b_mm * h_mm
+    As_req = max(As_calc, As_min)
+    suggestions = suggest_rebar_options(As_req, b_mm=b_mm, c_mm=c_mm)
+
+    return {
+        "ok": True,
+        "t_type": t_type,
+        "concrete": c_key,
+        "rebar": s_key,
+        "M_kNm": round(M_kNm, 3),
+        "Mf_lim_kNm": round(Mf_lim / 1e6, 2),
+        "b_mm": b_mm,
+        "h_mm": h_mm,
+        "bf_prime_mm": bf_prime_mm,
+        "hf_prime_mm": hf_prime_mm,
+        "h0_mm": h0,
+        "xi": round(xi, 4),
+        "xi_b": xi_b,
+        "x_mm": round(x_mm, 2),
+        "As_calc_mm2": round(As_calc, 1),
+        "As_min_mm2": round(As_min, 1),
+        "As_req_mm2": round(As_req, 1),
+        "recommended_rebar": suggestions[0] if suggestions else None,
+        "rebar_options": suggestions,
+    }
+
+
+def reduce_support_moment(
+    M_center_kNm: float,
+    V_kN: float,
+    support_width_mm: float,
+    *,
+    model: str = "linear",
+) -> dict[str, Any]:
+    """Reduce continuous-beam support centerline moment to column/wall face."""
+    b_m = float(support_width_mm) / 1000.0
+    factor = 0.5 if model == "linear" else (1.0 / 3.0)
+    delta_M = abs(float(V_kN)) * b_m * factor
+    sign = -1.0 if M_center_kNm < 0 else 1.0
+    M_edge_mag = max(0.0, abs(M_center_kNm) - delta_M)
+    return {
+        "M_center_kNm": round(M_center_kNm, 3),
+        "delta_M_kNm": round(delta_M, 3),
+        "M_edge_kNm": round(sign * M_edge_mag, 3),
+        "model": model,
+        "support_width_mm": support_width_mm,
+    }
+
+
+def plastic_redistribution_moment(
+    M_elastic_kNm: float,
+    beta_adj: float = 0.15,
+    *,
+    xi_actual: float | None = None,
+) -> dict[str, Any]:
+    """Apply plastic moment redistribution factor beta_adj (typically <= 0.20 with xi <= 0.35)."""
+    ok_beta = 0.0 <= beta_adj <= 0.20
+    ok_xi = True if xi_actual is None else (xi_actual <= 0.35)
+    M_adj = M_elastic_kNm * (1.0 - beta_adj)
+    return {
+        "ok": bool(ok_beta and ok_xi),
+        "M_elastic_kNm": round(M_elastic_kNm, 3),
+        "beta_adj": beta_adj,
+        "M_redistributed_kNm": round(M_adj, 3),
+        "xi_limit": 0.35,
+        "xi_actual": xi_actual,
+        "beta_ok": ok_beta,
+        "xi_ok": ok_xi,
+    }
+
+
+def design_beam_shear_with_bent_bars(
+    V_kN: float,
+    b_mm: float,
+    h_mm: float,
+    *,
+    concrete: str = "C30",
+    stirrup_grade: str = "HPB300",
+    bent_bar_grade: str = "HRB400",
+    a_s_mm: float = 40.0,
+    n_legs: int = 2,
+    stirrup_d_mm: int = 8,
+    s_mm: int = 150,
+    n_bent_bars: int = 0,
+    bent_d_mm: int = 16,
+    bent_angle_deg: float = 45.0,
+    beta_c: float = 1.0,
+) -> dict[str, Any]:
+    """GB 50010-2010(2015) Section 6.3.4/6.3.8 shear check including stirrups + bent-up bars."""
+    base = design_rect_beam_shear(
+        V_kN, b_mm, h_mm,
+        concrete=concrete, stirrup_grade=stirrup_grade, a_s_mm=a_s_mm,
+        n_legs=n_legs, stirrup_d_mm=stirrup_d_mm, s_mm=s_mm, beta_c=beta_c,
+    )
+    if "V_max_kN" not in base:
+        return base
+    b_key = bent_bar_grade.upper()
+    if b_key not in REBAR_GRADES:
+        return {"ok": False, "error": f"Unsupported bent_bar_grade '{bent_bar_grade}'"}
+    fy_b = REBAR_GRADES[b_key]["fy"]
+    Asb = max(0, int(n_bent_bars)) * (math.pi * bent_d_mm * bent_d_mm / 4.0)
+    Vsb_kN = 0.8 * fy_b * Asb * math.sin(math.radians(bent_angle_deg)) / 1000.0
+    Vu_total = base["Vu_kN"] + Vsb_kN
+    strength_ok = Vu_total >= V_kN
+    base.update({
+        "Asb_mm2": round(Asb, 1),
+        "bent_angle_deg": bent_angle_deg,
+        "Vsb_kN": round(Vsb_kN, 2),
+        "Vu_total_kN": round(Vu_total, 2),
+        "strength_ok": strength_ok,
+        "ok": bool(base["section_ok"] and strength_ok and base["rho_sv_ok"] and base["s_ok"]),
+    })
+    return base
+
+
+def design_hanger_reinforcement(
+    F_kN: float,
+    h_main_mm: float,
+    h_sec_mm: float,
+    b_sec_mm: float,
+    *,
+    stirrup_grade: str = "HPB300",
+    hanger_grade: str = "HRB400",
+    add_stirrup_count_each_side: int = 3,
+    stirrup_n_legs: int = 2,
+    stirrup_d_mm: int = 8,
+    stirrup_s_mm: int = 50,
+    n_hanger_bars: int = 0,
+    hanger_d_mm: int = 16,
+    hanger_angle_deg: float = 45.0,
+) -> dict[str, Any]:
+    """GB 50010-2010(2015) Clause 9.2.11 additional transverse stirrups & hanger bars at main/secondary beam junction."""
+    sv_key, hg_key = stirrup_grade.upper(), hanger_grade.upper()
+    if sv_key not in REBAR_GRADES or hg_key not in REBAR_GRADES:
+        return {"ok": False, "error": "Unsupported rebar grade"}
+    fyv = REBAR_GRADES[sv_key]["fyv"]
+    fy_h = REBAR_GRADES[hg_key]["fy"]
+    h1 = max(0.0, float(h_main_mm) - float(h_sec_mm))
+    s_zone = 2.0 * h1 + 3.0 * float(b_sec_mm)
+    max_fit_each_side = int(math.floor((s_zone - float(b_sec_mm)) / (2.0 * max(stirrup_s_mm, 1.0))))
+    m_total = 2 * max(0, int(add_stirrup_count_each_side))
+
+    Asv1 = math.pi * stirrup_d_mm * stirrup_d_mm / 4.0
+    F_stirrup_kN = m_total * stirrup_n_legs * Asv1 * fyv / 1000.0
+
+    Asb1 = math.pi * hanger_d_mm * hanger_d_mm / 4.0
+    F_hanger_kN = 2.0 * max(0, int(n_hanger_bars)) * Asb1 * fy_h * math.sin(math.radians(hanger_angle_deg)) / 1000.0
+
+    F_cap_kN = F_stirrup_kN + F_hanger_kN
+    zone_ok = add_stirrup_count_each_side <= max_fit_each_side
+    cap_ok = F_cap_kN >= abs(F_kN)
+    return {
+        "ok": bool(cap_ok and zone_ok),
+        "F_kN": round(abs(F_kN), 2),
+        "h1_mm": round(h1, 1),
+        "effective_zone_s_mm": round(s_zone, 1),
+        "add_stirrups_total": m_total,
+        "max_fit_each_side": max_fit_each_side,
+        "zone_ok": zone_ok,
+        "F_stirrup_kN": round(F_stirrup_kN, 2),
+        "F_hanger_kN": round(F_hanger_kN, 2),
+        "F_capacity_kN": round(F_cap_kN, 2),
+        "capacity_ok": cap_ok,
+    }
+
+
+def check_crack_width_gb50010(
+    Mq_kNm: float,
+    b_mm: float,
+    h_mm: float,
+    As_mm2: float,
+    d_eq_mm: float,
+    *,
+    concrete: str = "C30",
+    rebar: str = "HRB400",
+    c_s_mm: float = 25.0,
+    a_s_mm: float = 40.0,
+    alpha_cr: float = 1.9,
+    v_i: float = 1.0,
+    w_lim_mm: float = 0.30,
+) -> dict[str, Any]:
+    """GB 50010-2010(2015) Clause 7.1.2 maximum crack width w_max verification for flexural RC beams."""
+    c_key, s_key = concrete.upper(), rebar.upper()
+    if c_key not in CONCRETE_GRADES or s_key not in REBAR_GRADES:
+        return {"ok": False, "error": "Unsupported concrete or rebar grade"}
+    ftk = CONCRETE_GRADES[c_key]["ftk"]
+    Es = REBAR_GRADES[s_key]["Es"]
+    h0 = h_mm - a_s_mm
+    c_s = min(65.0, max(20.0, float(c_s_mm)))
+    A_te = 0.5 * b_mm * h_mm
+    rho_te = max(0.01, As_mm2 / A_te)
+    sigma_sq = (abs(Mq_kNm) * 1e6) / (0.87 * h0 * As_mm2)
+    psi_raw = 1.1 - 0.65 * ftk / max(rho_te * sigma_sq, 1e-6)
+    psi = min(1.0, max(0.2, psi_raw))
+    w_max = alpha_cr * psi * (sigma_sq / Es) * (1.9 * c_s + 0.08 * (d_eq_mm / max(v_i, 0.1)) / rho_te)
+    ok = w_max <= w_lim_mm
+    res: dict[str, Any] = {
+        "ok": ok,
+        "Mq_kNm": round(abs(Mq_kNm), 3),
+        "sigma_sq_MPa": round(sigma_sq, 2),
+        "rho_te": round(rho_te, 5),
+        "psi": round(psi, 4),
+        "d_eq_mm": d_eq_mm,
+        "w_max_mm": round(w_max, 4),
+        "w_lim_mm": w_lim_mm,
+    }
+    if not ok:
+        res["hint"] = "Crack width exceeds limit; note that increasing bar diameter d_eq INCREASES w_max—prefer more smaller-diameter bars."
+    return res
+
+
+def check_deflection_gb50010(
+    Mq_kNm: float,
+    Mk_kNm: float,
+    span_l0_mm: float,
+    b_mm: float,
+    h_mm: float,
+    As_mm2: float,
+    *,
+    concrete: str = "C30",
+    rebar: str = "HRB400",
+    a_s_mm: float = 40.0,
+    gamma_f_prime: float = 0.0,
+    As_prime_mm2: float = 0.0,
+    alpha_f: float = 5.0 / 48.0,
+    deflection_limit_denom: float = 200.0,
+) -> dict[str, Any]:
+    """GB 50010-2010(2015) Clause 7.2.3~7.2.5 flexural stiffness Bs/B and deflection f verification."""
+    c_key, s_key = concrete.upper(), rebar.upper()
+    if c_key not in CONCRETE_GRADES or s_key not in REBAR_GRADES:
+        return {"ok": False, "error": "Unsupported concrete or rebar grade"}
+    Ec = CONCRETE_GRADES[c_key]["Ec"]
+    ftk = CONCRETE_GRADES[c_key]["ftk"]
+    Es = REBAR_GRADES[s_key]["Es"]
+    h0 = h_mm - a_s_mm
+    rho = As_mm2 / (b_mm * h0)
+    alpha_E = Es / Ec
+
+    A_te = 0.5 * b_mm * h_mm
+    rho_te = max(0.01, As_mm2 / A_te)
+    sigma_sk = (abs(Mk_kNm) * 1e6) / (0.87 * h0 * As_mm2)
+    psi = min(1.0, max(0.2, 1.1 - 0.65 * ftk / max(rho_te * sigma_sk, 1e-6)))
+
+    Bs = (Es * As_mm2 * h0 * h0) / (1.15 * psi + 0.2 + (6.0 * alpha_E * rho) / (1.0 + 3.5 * gamma_f_prime))
+    # Long-term creep factor theta (GB 50010 Table 7.2.5: 2.0 when rho'=0, down to 1.6 when rho'=rho)
+    ratio_comp = min(1.0, max(0.0, As_prime_mm2 / max(As_mm2, 1e-6)))
+    theta = 2.0 - 0.4 * ratio_comp
+    B_long = (abs(Mk_kNm) / max(abs(Mq_kNm) * (theta - 1.0) + abs(Mk_kNm), 1e-6)) * Bs if Mk_kNm > 0 else (Bs / theta)
+
+    f_mm = alpha_f * (abs(Mk_kNm) * 1e6) * (span_l0_mm ** 2) / max(B_long, 1e-6)
+    f_lim_mm = span_l0_mm / deflection_limit_denom
+    return {
+        "ok": bool(f_mm <= f_lim_mm),
+        "span_l0_mm": span_l0_mm,
+        "Bs_Nmm2": round(Bs, 1),
+        "B_long_Nmm2": round(B_long, 1),
+        "theta": round(theta, 3),
+        "f_mm": round(f_mm, 3),
+        "f_lim_mm": round(f_lim_mm, 3),
+        "ratio": f"l0/{round(span_l0_mm / max(f_mm, 1e-6), 1)}",
+    }
+
+
+def assert_resisting_moment_envelope(
+    x_stations: list[float],
+    M_env_kNm: list[float],
+    M_r_kNm: list[float],
+    *,
+    tol_kNm: float = 1e-3,
+    strict: bool = False,
+) -> dict[str, Any]:
+    """Assert |M_r(x)| >= |M_env(x)| at every station along a beam span (same sign envelope)."""
+    if not (len(x_stations) == len(M_env_kNm) == len(M_r_kNm)) or not x_stations:
+        raise ValueError("x_stations, M_env_kNm, and M_r_kNm must be non-empty equal-length lists")
+    violations: list[dict[str, Any]] = []
+    min_margin = float("inf")
+    for x, me, mr in zip(x_stations, M_env_kNm, M_r_kNm):
+        margin = abs(mr) - abs(me)
+        min_margin = min(min_margin, margin)
+        if margin < -tol_kNm:
+            violations.append({
+                "x": round(float(x), 3),
+                "M_env_kNm": round(float(me), 3),
+                "M_r_kNm": round(float(mr), 3),
+                "deficit_kNm": round(-margin, 3),
+            })
+    res = {
+        "ok": len(violations) == 0,
+        "stations_checked": len(x_stations),
+        "min_margin_kNm": round(min_margin, 3),
+        "violations": violations,
+    }
+    if strict and not res["ok"]:
+        raise AssertionError(f"Resisting moment envelope violated at {len(violations)} stations: {violations[:5]}")
+    return res
+
+
+def assert_envelope_labels_disjoint(
+    label_boxes: list[dict[str, Any]],
+    curve_polylines: list[list[tuple[float, float]]],
+    cutoff_lines: list[tuple[tuple[float, float], tuple[float, float]]] | None = None,
+    *,
+    pad_mm: float = 0.0,
+    strict: bool = False,
+) -> dict[str, Any]:
+    """Verify M_env/M_r numeric label boxes are disjoint from moment curves and cutoff alignment dashed lines.
+
+    Each item in label_boxes: {"text": str, "bbox": (x0, y0, x1, y1)}
+    """
+    from shapely.geometry import LineString, box as shapely_box
+
+    geoms: list[tuple[str, LineString]] = []
+    for idx, pts in enumerate(curve_polylines):
+        if len(pts) >= 2:
+            geoms.append((f"curve_{idx}", LineString(pts)))
+    for idx, (p1, p2) in enumerate(cutoff_lines or []):
+        geoms.append((f"cutoff_{idx}", LineString([p1, p2])))
+
+    violations: list[dict[str, Any]] = []
+    for item in label_boxes:
+        x0, y0, x1, y1 = item["bbox"]
+        tb = shapely_box(x0 - pad_mm, y0 - pad_mm, x1 + pad_mm, y1 + pad_mm)
+        for gname, line in geoms:
+            if tb.intersects(line):
+                violations.append({"text": str(item.get("text", "")), "hit": gname})
+    res = {"ok": len(violations) == 0, "checked_labels": len(label_boxes), "violations": violations}
+    if strict and not res["ok"]:
+        raise AssertionError(f"Envelope label collisions detected: {violations[:5]}")
+    return res
 
 
 if __name__ == "__main__":

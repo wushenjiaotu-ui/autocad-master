@@ -1,15 +1,20 @@
+# Core minimal dependencies (2D DXF drafting, STRtree DRC, crop/render, legacy Excel/PDF table QA)
 ezdxf>=1.4.0
 shapely>=2.0.0
-anastruct>=1.7.0
-numpy>=1.26.0
-scipy>=1.11.0
 matplotlib>=3.8.0
 pillow>=10.0.0
 fonttools>=4.40.0
 pymupdf>=1.24.0
+openpyxl>=3.1.0
+
+# Structural FEM & Word OMML calculation-book dependencies
+anastruct>=1.7.0
+numpy>=1.26.0
+scipy>=1.11.0
 python-docx>=1.1.0
 latex2mathml>=3.7.0
 lxml>=5.0.0
+
 # Optional pure-Python OMML fallback for WPS / Office-free machines:
 # mathml2omml>=0.0.1
 # Optional RC / steel section analysis:

@@ -11,7 +11,8 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
-from shapely.geometry import LineString, box as shapely_box
+from shapely.geometry import LineString, MultiLineString, Polygon, box as shapely_box
+from shapely.ops import unary_union
 from shapely.strtree import STRtree
 
 
@@ -135,3 +136,242 @@ class CollisionAvoidPlacer:
             "penalty": round(self.score_box(best_bbox, pad=pad) - 200.0 if len(self.text_boxes) > 0 else 0.0, 2),
             "moved_mm": round(moved, 3),
         }
+
+
+def _iter_linestrings(geom: Any) -> list[LineString]:
+    """Flatten shapely LineString / MultiLineString / GeometryCollection into LineStrings."""
+    if geom is None or geom.is_empty:
+        return []
+    gt = geom.geom_type
+    if gt == "LineString":
+        return [geom] if geom.length > 1e-6 else []
+    if gt == "MultiLineString":
+        return [g for g in geom.geoms if g.length > 1e-6]
+    if gt == "GeometryCollection":
+        out: list[LineString] = []
+        for g in geom.geoms:
+            out.extend(_iter_linestrings(g))
+        return out
+    return []
+
+
+def draw_occluded_polygon(
+    msp: Any,
+    bg_polygon: Polygon | list[tuple[float, float]],
+    fg_polygons: list[Polygon | list[tuple[float, float]]],
+    *,
+    visible_layer: str = "结构轮廓_中",
+    hidden_layer: str = "虚线_不可见",
+    draw_hidden: bool = False,
+    tol: float = 1e-4,
+) -> dict[str, Any]:
+    """Clip a background polygon's boundary against foreground member polygons.
+
+    - draw_hidden=False (small-scale general elevations): draws only visible segments.
+    - draw_hidden=True  (1:5 / 1:10 detail joints): draws visible segments on visible_layer
+      and occluded segments on hidden_layer.
+    Eliminates double-angle/gusset cross-hatch line clashes and spliced-chord cut-throughs.
+    """
+    bg_poly = bg_polygon if isinstance(bg_polygon, Polygon) else Polygon(bg_polygon)
+    if not bg_poly.is_valid:
+        bg_poly = bg_poly.buffer(0)
+    boundary = bg_poly.boundary
+
+    valid_fgs: list[Polygon] = []
+    for fp in fg_polygons:
+        poly = fp if isinstance(fp, Polygon) else Polygon(fp)
+        if not poly.is_valid:
+            poly = poly.buffer(0)
+        if not poly.is_empty:
+            valid_fgs.append(poly)
+
+    if not valid_fgs:
+        vis_lines = _iter_linestrings(boundary)
+        hid_lines: list[LineString] = []
+    else:
+        fg_union = unary_union(valid_fgs)
+        # Tiny shrink prevents boundary-touching lines from falsely turning dashed
+        fg_core = fg_union.buffer(-tol) if tol > 0 else fg_union
+        if fg_core.is_empty:
+            fg_core = fg_union
+        vis_lines = _iter_linestrings(boundary.difference(fg_core))
+        hid_lines = _iter_linestrings(boundary.intersection(fg_core)) if draw_hidden else []
+
+    vis_count = 0
+    hid_count = 0
+    for ln in vis_lines:
+        coords = list(ln.coords)
+        for i in range(len(coords) - 1):
+            p1, p2 = coords[i], coords[i + 1]
+            if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > 1e-5:
+                msp.add_line(p1, p2, dxfattribs={"layer": visible_layer})
+                vis_count += 1
+
+    for ln in hid_lines:
+        coords = list(ln.coords)
+        for i in range(len(coords) - 1):
+            p1, p2 = coords[i], coords[i + 1]
+            if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > 1e-5:
+                msp.add_line(p1, p2, dxfattribs={"layer": hidden_layer})
+                hid_count += 1
+
+    return {
+        "visible_segments": vis_count,
+        "hidden_segments": hid_count,
+        "visible_length": round(sum(l.length for l in vis_lines), 3),
+        "hidden_length": round(sum(l.length for l in hid_lines), 3),
+    }
+
+
+def draw_occluded_segment(
+    msp: Any,
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    fg_polygons: list[Polygon | list[tuple[float, float]]],
+    *,
+    visible_layer: str = "结构轮廓_粗",
+    hidden_layer: str = "虚线_不可见",
+    draw_hidden: bool = True,
+    tol: float = 1e-4,
+) -> dict[str, Any]:
+    """Clip a single background line segment (e.g. chord butt-splice seam) against foreground cover/splice angles."""
+    seg = LineString([p1, p2])
+    valid_fgs: list[Polygon] = []
+    for fp in fg_polygons:
+        poly = fp if isinstance(fp, Polygon) else Polygon(fp)
+        if not poly.is_valid:
+            poly = poly.buffer(0)
+        if not poly.is_empty:
+            valid_fgs.append(poly)
+    if not valid_fgs:
+        vis_lines = [seg]
+        hid_lines: list[LineString] = []
+    else:
+        fg_union = unary_union(valid_fgs)
+        fg_core = fg_union.buffer(-tol) if tol > 0 else fg_union
+        if fg_core.is_empty:
+            fg_core = fg_union
+        vis_lines = _iter_linestrings(seg.difference(fg_core))
+        hid_lines = _iter_linestrings(seg.intersection(fg_core)) if draw_hidden else []
+
+    vis_count = 0
+    hid_count = 0
+    for ln in vis_lines:
+        coords = list(ln.coords)
+        for i in range(len(coords) - 1):
+            msp.add_line(coords[i], coords[i + 1], dxfattribs={"layer": visible_layer})
+            vis_count += 1
+    for ln in hid_lines:
+        coords = list(ln.coords)
+        for i in range(len(coords) - 1):
+            msp.add_line(coords[i], coords[i + 1], dxfattribs={"layer": hidden_layer})
+            hid_count += 1
+    return {"visible_segments": vis_count, "hidden_segments": hid_count}
+
+
+def fit_text_height(
+    text: str,
+    col_width: float,
+    base_h: float,
+    *,
+    min_h: float = 1.6,
+    pad: float = 1.2,
+    width_factor: float = 1.0,
+) -> dict[str, Any]:
+    """Compute a shrunk text height (and wrapped lines if still wider than column) to prevent table border overflow."""
+    avail_w = max(col_width - 2.0 * pad, col_width * 0.5, 0.5)
+    est_w, _ = estimate_text_size(text, base_h, width_factor=width_factor)
+    if est_w <= avail_w:
+        return {
+            "height": round(base_h, 3),
+            "lines": [text],
+            "est_width": round(est_w, 3),
+            "avail_width": round(avail_w, 3),
+            "wrapped": False,
+            "fits": True,
+        }
+
+    shrunk_h = base_h * (avail_w / max(est_w, 1e-6))
+    if shrunk_h >= min_h:
+        new_w, _ = estimate_text_size(text, shrunk_h, width_factor=width_factor)
+        return {
+            "height": round(shrunk_h, 3),
+            "lines": [text],
+            "est_width": round(new_w, 3),
+            "avail_width": round(avail_w, 3),
+            "wrapped": False,
+            "fits": True,
+        }
+
+    # Wrap into multiple lines at min_h when single-line shrink would fall below min_h
+    lines: list[str] = []
+    cur = ""
+    cur_w = 0.0
+    for ch in text:
+        if ch == "\n":
+            lines.append(cur)
+            cur, cur_w = "", 0.0
+            continue
+        cw = (1.0 if ord(ch) > 127 else 0.58) * min_h * width_factor
+        if cur and (cur_w + cw) > avail_w:
+            lines.append(cur)
+            cur, cur_w = ch, cw
+        else:
+            cur += ch
+            cur_w += cw
+    if cur or not lines:
+        lines.append(cur)
+    max_w = max(estimate_text_size(ln, min_h, width_factor=width_factor)[0] for ln in lines)
+    return {
+        "height": round(min_h, 3),
+        "lines": lines,
+        "est_width": round(max_w, 3),
+        "avail_width": round(avail_w, 3),
+        "wrapped": len(lines) > 1,
+        "fits": max_w <= avail_w + 1e-3,
+    }
+
+
+def _fit_h(text: str, col_width: float, base_h: float, min_h: float = 1.6, pad: float = 1.2) -> float:
+    """Shorthand helper returning fitted height in mm for single-line table cells."""
+    return float(fit_text_height(text, col_width, base_h, min_h=min_h, pad=pad)["height"])
+
+
+def fit_narrow_gap_label(
+    text: str,
+    clear_gap_mm: float,
+    height: float,
+    *,
+    margin_mm: float = 0.5,
+    split_tokens: tuple[str, ...] = (" ", "(", "（", "×", "x", "/"),
+) -> dict[str, Any]:
+    """Fit a beam/member tag inside a narrow clear gap by auto-splitting into 2 lines when needed."""
+    avail = max(clear_gap_mm - 2.0 * margin_mm, 0.2)
+    w1, _ = estimate_text_size(text, height)
+    if w1 <= avail:
+        return {"ok": True, "lines": [text], "est_width": round(w1, 3), "avail_gap": round(avail, 3), "split": False}
+
+    # Try splitting near midpoint on natural delimiters first
+    mid = len(text) // 2
+    best_pair: tuple[str, str] | None = None
+    best_w = float("inf")
+    for idx in range(1, len(text)):
+        if text[idx] in split_tokens:
+            l1 = text[:idx].strip()
+            l2 = text[idx:].strip()
+            if l1 and l2:
+                mw = max(estimate_text_size(l1, height)[0], estimate_text_size(l2, height)[0])
+                if mw < best_w:
+                    best_w = mw
+                    best_pair = (l1, l2)
+    if best_pair is None:
+        best_pair = (text[:mid], text[mid:])
+        best_w = max(estimate_text_size(best_pair[0], height)[0], estimate_text_size(best_pair[1], height)[0])
+
+    return {
+        "ok": best_w <= avail,
+        "lines": list(best_pair),
+        "est_width": round(best_w, 3),
+        "avail_gap": round(avail, 3),
+        "split": True,
+    }
