@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AutoCAD Master v4.1 — 三类真实工程场景整改前后实测对比</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --paper: #f4f7fb;
+      --paper-2: #e8eef5;
+      --card: #ffffff;
+      --ink: #1a2744;
+      --muted: #3d4f72;
+      --soft: #4a6285;
+      --rule: #c5d0de;
+      --accent: #1b4f9c;
+      --red: #b42318;
+      --red-bg: #fef3f2;
+      --green: #166534;
+      --green-bg: #f0fdf4;
+      --sans: 'Geist', 'Microsoft YaHei', 'PingFang SC', system-ui, sans-serif;
+      --mono: 'Geist Mono', 'Consolas', ui-monospace, monospace;
+    }
+    body {
+      font-family: var(--sans);
+      background: var(--paper);
+      color: var(--ink);
+      width: 1208px;
+      padding: 32px 44px 28px;
+    }
+    .frame { width: 1120px; margin: 0 auto; }
+    .eyebrow {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.16em;
+      color: var(--accent);
+      margin-bottom: 6px;
+    }
+    h1 { font-size: 24px; font-weight: 600; letter-spacing: -0.02em; margin-bottom: 4px; }
+    .sub { font-size: 12.5px; color: var(--muted); margin-bottom: 18px; }
+
+    .grid-head {
+      display: grid;
+      grid-template-columns: 180px 1fr 1fr;
+      gap: 16px;
+      margin-bottom: 8px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--rule);
+      font-family: var(--mono);
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.12em;
+      color: var(--soft);
+    }
+    .col-before { color: var(--red); }
+    .col-after { color: var(--accent); }
+
+    .row {
+      display: grid;
+      grid-template-columns: 180px 1fr 1fr;
+      gap: 16px;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--rule);
+      align-items: stretch;
+    }
+    .row:last-of-type { border-bottom: none; }
+
+    .meta { display: flex; flex-direction: column; justify-content: space-between; padding-right: 6px; }
+    .case-no { font-family: var(--mono); font-size: 10px; font-weight: 600; color: var(--accent); letter-spacing: 0.1em; }
+    .case-title { font-size: 14px; font-weight: 600; color: var(--ink); margin: 4px 0 6px; line-height: 1.35; }
+    .case-desc { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+    .cmd {
+      margin-top: 8px;
+      font-family: var(--mono);
+      font-size: 8.8px;
+      color: var(--soft);
+      background: var(--paper-2);
+      padding: 4px 6px;
+      border-radius: 3px;
+      border: 1px solid var(--rule);
+      white-space: nowrap;
+    }
+
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--rule);
+      border-radius: 6px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .panel.after { border-color: var(--accent); }
+    .panel-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+    .tag {
+      font-family: var(--mono);
+      font-size: 9.5px;
+      font-weight: 600;
+      padding: 2px 6px;
+      border-radius: 3px;
+    }
+    .tag-fail { background: var(--red-bg); color: var(--red); border: 1px solid rgba(180,35,24,0.28); }
+    .tag-pass { background: var(--green-bg); color: var(--green); border: 1px solid rgba(22,101,52,0.28); }
+
+    .metrics {
+      margin-top: 8px;
+      padding-top: 6px;
+      border-top: 1px dashed var(--rule);
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 12px;
+    }
+    .m-bad { color: var(--red); font-weight: 600; }
+    .m-ok { color: var(--green); font-weight: 600; }
+
+    svg.sheet { width: 100%; height: 148px; display: block; border: 1px solid #d5dee9; border-radius: 3px; background: #ffffff; }
+
+    .doc-box {
+      display: grid;
+      grid-template-columns: 1.35fr 0.65fr;
+      gap: 10px;
+      height: 148px;
+    }
+    .mini-page {
+      border: 1px solid #cbd5e1;
+      border-radius: 3px;
+      background: #ffffff;
+      padding: 8px 10px;
+      font-size: 10.5px;
+      line-height: 1.45;
+      color: var(--ink);
+      position: relative;
+      overflow: hidden;
+    }
+    .mini-page h4 { font-size: 11px; font-weight: 600; margin-bottom: 4px; color: var(--ink); }
+    .mini-tbl { width: 100%; border-collapse: collapse; margin: 5px 0; font-size: 9.5px; }
+    .mini-tbl th, .mini-tbl td { padding: 2px 5px; text-align: center; border-bottom: 1px solid #cbd5e1; }
+    .mini-tbl.bad th { background: #d9e2f3; border: 1px solid #94a3b8; color: var(--red); }
+    .mini-tbl.bad td { border: 1px solid #cbd5e1; }
+    .mini-tbl.ok th { background: #ffffff; border-top: 1.5px solid #1a2744; border-bottom: 1px solid #1a2744; font-weight: 600; }
+    .mini-tbl.ok td { border-bottom: 1.5px solid #1a2744; }
+    .eq-fake { font-family: var(--mono); font-size: 10px; color: var(--red); background: var(--red-bg); padding: 1px 4px; border-radius: 2px; }
+    .eq-omml { font-family: 'Cambria Math', 'Times New Roman', serif; font-size: 11px; color: var(--accent); padding: 1px 0; }
+    .leak { font-family: var(--mono); font-size: 9px; color: var(--red); margin-top: 3px; }
+    .blank-pg {
+      border: 1px dashed var(--red);
+      border-radius: 3px;
+      background: #fffafa;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 9px;
+      color: var(--soft);
+    }
+    .clean-pg {
+      border: 1px solid #cbd5e1;
+      border-radius: 3px;
+      background: #f8fafc;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      gap: 4px;
+      font-size: 9.5px;
+      color: var(--green);
+      text-align: center;
+    }
+
+    .footer {
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid var(--rule);
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--soft);
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">FIELD CASE EVIDENCE · REPRODUCIBLE V4.1 BENCHMARKS</p>
+    <h1>真实工程痛点与 v4.1 确定性门禁整改前后对照</h1>
+    <p class="sub">全部指标均由仓库内开源脚本 examples/v41-audit-comparison/run_cases.py 实跑生成（100% 匿名合成，零私有数据）。</p>
+
+    <div class="grid-head">
+      <div>SCENARIO</div>
+      <div class="col-before">BEFORE · 常见翻车与旧版盲区</div>
+      <div class="col-after">AFTER · v4.1 门禁拦截并整改定稿</div>
+    </div>
+
+    <!-- ==================== ROW 1: DXF DEEP AUDIT ==================== -->
+    <div class="row">
+      <div class="meta">
+        <div>
+          <div class="case-no">CASE 01 · DXF AUDIT</div>
+          <div class="case-title">钢屋架节点无侵入深度体检</div>
+          <div class="case-desc">复现合图丢 *D* 标注块、TTF 1.40× 全角标签冲框、6.4 mm 窄净距、钢穿混凝土与编程腔残留。</div>
+        </div>
+        <div class="cmd">cad_bridge.py inspect --scale 20</div>
+      </div>
+
+      <!-- Case 1 BEFORE -->
+      <div class="panel">
+        <div class="panel-bar">
+          <span>缺陷节点图（旧版曾漏报）</span>
+          <span class="tag tag-fail">FAIL · 14 warnings</span>
+        </div>
+        <svg class="sheet" viewBox="0 0 430 148" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <pattern id="conc1" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <line x1="0" y1="0" x2="0" y2="6" stroke="#94a3b8" stroke-width="1"/>
+            </pattern>
+          </defs>
+          <!-- A3 inner border right edge -->
+          <rect x="8" y="6" width="380" height="136" fill="none" stroke="#64748b" stroke-width="1"/>
+          <!-- Missing *D* dimension -->
+          <line x1="76" y1="26" x2="188" y2="26" stroke="#b42318" stroke-width="1.2" stroke-dasharray="3,3"/>
+          <text x="132" y="21" text-anchor="middle" font-size="9" font-weight="600" fill="#b42318">[*D* 块丢失 · AutoCAD 中隐身]</text>
+          <!-- Gusset plate (uncropped colliding lines) -->
+          <rect x="76" y="42" width="112" height="58" fill="none" stroke="#1b4f9c" stroke-width="1.2"/>
+          <!-- Two steel chords with tiny 6.4mm gap -->
+          <rect x="40" y="54" width="91" height="16" fill="none" stroke="#1a2744" stroke-width="1.8"/>
+          <rect x="133" y="54" width="91" height="16" fill="none" stroke="#1a2744" stroke-width="1.8"/>
+          <!-- Red review circle on narrow gap -->
+          <circle cx="132" cy="62" r="11" fill="rgba(180,35,24,0.08)" stroke="#b42318" stroke-width="1.2" stroke-dasharray="2,2"/>
+          <text x="132" y="84" text-anchor="middle" font-size="8.5" font-weight="600" fill="#b42318">净距 6.4mm (&lt;15)</text>
+          <!-- Concrete pier + penetrating steel line -->
+          <rect x="64" y="106" width="136" height="28" fill="url(#conc1)" stroke="#64748b" stroke-width="1"/>
+          <line x1="94" y1="100" x2="162" y2="124" stroke="#b42318" stroke-width="1.8"/>
+          <text x="206" y="123" font-size="8.5" font-weight="600" fill="#b42318">钢穿混凝土 HATCH</text>
+          <!-- Overflow text crossing right inner border x=388 -->
+          <text x="256" y="50" font-size="9" fill="#b42318">节点板（屋脊双面焊缝详图说明）</text>
+          <circle cx="388" cy="47" r="9" fill="rgba(180,35,24,0.08)" stroke="#b42318" stroke-width="1.2"/>
+          <text x="322" y="34" text-anchor="middle" font-size="8.5" font-weight="600" fill="#b42318">TTF 1.40× 冲出图框</text>
+          <!-- Lint text -->
+          <circle cx="242" cy="84" r="3" fill="none" stroke="#b42318" stroke-width="1"/>
+          <text x="250" y="87" font-size="8.5" fill="#b42318">● hf=8 spec_v2.json (Mr_neg)</text>
+        </svg>
+        <div class="metrics">
+          <span>空*D*块 <b class="m-bad">1</b></span>
+          <span>出框 <b class="m-bad">1</b></span>
+          <span>净距 <b class="m-bad">6.4mm</b></span>
+          <span>穿模 <b class="m-bad">1</b></span>
+          <span>压线 <b class="m-bad">2</b></span>
+          <span>Lint <b class="m-bad">7</b></span>
+        </div>
+      </div>
+
+      <!-- Case 1 AFTER -->
+      <div class="panel after">
+        <div class="panel-bar">
+          <span>合图保 *D* + 遮挡裁剪 + 合规净距</span>
+          <span class="tag tag-pass">FULL_PASS · 0 warnings</span>
+        </div>
+        <svg class="sheet" viewBox="0 0 430 148" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <pattern id="conc2" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <line x1="0" y1="0" x2="0" y2="6" stroke="#94a3b8" stroke-width="1"/>
+            </pattern>
+          </defs>
+          <rect x="8" y="6" width="414" height="136" fill="none" stroke="#64748b" stroke-width="1"/>
+          <!-- Intact native *D* dimension with GB 45-deg ticks -->
+          <line x1="76" y1="26" x2="188" y2="26" stroke="#1b4f9c" stroke-width="1"/>
+          <line x1="76" y1="22" x2="76" y2="42" stroke="#1b4f9c" stroke-width="0.8"/>
+          <line x1="188" y1="22" x2="188" y2="42" stroke="#1b4f9c" stroke-width="0.8"/>
+          <line x1="73" y1="29" x2="79" y2="23" stroke="#1b4f9c" stroke-width="1.3"/>
+          <line x1="185" y1="29" x2="191" y2="23" stroke="#1b4f9c" stroke-width="1.3"/>
+          <text x="132" y="22" text-anchor="middle" font-family="'Geist Mono','Consolas',monospace" font-size="9.5" font-weight="600" fill="#1b4f9c">120.0</text>
+          <!-- Gusset plate with hidden dashed lines behind foreground chords -->
+          <path d="M 76 54 L 76 42 L 188 42 L 188 54 M 76 70 L 76 100 L 188 100 L 188 70" fill="none" stroke="#1b4f9c" stroke-width="1.2"/>
+          <line x1="76" y1="54" x2="76" y2="70" stroke="#64748b" stroke-width="1" stroke-dasharray="3,2"/>
+          <line x1="188" y1="54" x2="188" y2="70" stroke="#64748b" stroke-width="1" stroke-dasharray="3,2"/>
+          <!-- Foreground chords with 24.0mm real gap -->
+          <rect x="40" y="54" width="87" height="16" fill="#ffffff" stroke="#1a2744" stroke-width="1.8"/>
+          <rect x="137" y="54" width="87" height="16" fill="#ffffff" stroke="#1a2744" stroke-width="1.8"/>
+          <text x="132" y="84" text-anchor="middle" font-size="8.5" font-weight="600" fill="#166534">净距 24.0mm + 遮挡虚线</text>
+          <!-- Baseplate cleanly seated on concrete pier -->
+          <rect x="68" y="100" width="128" height="6" fill="#e8eef5" stroke="#1a2744" stroke-width="1.4"/>
+          <rect x="64" y="106" width="136" height="28" fill="url(#conc2)" stroke="#64748b" stroke-width="1"/>
+          <text x="210" y="123" font-size="8.5" font-weight="600" fill="#166534">底板与混凝土零穿模</text>
+          <!-- Clean GB annotations inside inner border -->
+          <text x="248" y="40" font-size="10" font-weight="600" fill="#1a2744">上弦节点详图 1:20</text>
+          <text x="248" y="58" font-size="8.8" fill="#3d4f72">角焊缝焊脚尺寸 8 mm</text>
+          <text x="248" y="73" font-size="8.8" fill="#3d4f72">杆端实尺净距 24 mm</text>
+          <text x="248" y="92" font-size="8.5" fill="#1b4f9c">merge_dxf_panels 保留 *D* 块</text>
+        </svg>
+        <div class="metrics">
+          <span>空*D*块 <b class="m-ok">0</b></span>
+          <span>出框 <b class="m-ok">0</b></span>
+          <span>净距 <b class="m-ok">24.0mm</b></span>
+          <span>穿模 <b class="m-ok">0</b></span>
+          <span>压线 <b class="m-ok">0</b></span>
+          <span>Lint <b class="m-ok">0</b></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== ROW 2: 2D PACKING + RC BENT BAR ==================== -->
+    <div class="row">
+      <div class="meta">
+        <div>
+          <div class="case-no">CASE 02 · LAYOUT &amp; RC</div>
+          <div class="case-title">2D 装箱拆图与弯起筋逐段同步</div>
+          <div class="case-desc">拦截“面积仅 61.5% 却物理塞不进 A3L”及“左减右加 200 mm 总长守恒”隐蔽错段。</div>
+        </div>
+        <div class="cmd">sheet-budget · gb50010</div>
+      </div>
+
+      <!-- Case 2 BEFORE -->
+      <div class="panel">
+        <div class="panel-bar">
+          <span>单页硬塞 + 弯起筋总长守恒错段</span>
+          <span class="tag tag-fail">CANNOT_PACK_2D · sync=False</span>
+        </div>
+        <svg class="sheet" viewBox="0 0 430 148" xmlns="http://www.w3.org/2000/svg">
+          <!-- Left half: A3L 2D packing overflow -->
+          <rect x="10" y="10" width="154" height="104" fill="#f8fafc" stroke="#64748b" stroke-width="1"/>
+          <text x="16" y="22" font-family="'Geist Mono','Consolas',monospace" font-size="8" fill="#4a6285">A3L CLEAR 385×259</text>
+          <rect x="16" y="28" width="98" height="53" fill="#e8eef5" stroke="#1a2744" stroke-width="1"/>
+          <text x="16" y="57" font-size="8.2" fill="#1a2744">配筋立面 246×133</text>
+          <!-- Overlapping 2nd view protruding out of right/bottom border -->
+          <rect x="96" y="54" width="74" height="58" fill="rgba(180,35,24,0.12)" stroke="#b42318" stroke-width="1.3" stroke-dasharray="3,2"/>
+          <text x="133" y="85" text-anchor="middle" font-size="8.2" font-weight="600" fill="#b42318">截面 184×144</text>
+          <text x="87" y="132" text-anchor="middle" font-size="8.5" font-weight="600" fill="#b42318">面积 61.5% 仍 2D 碰撞</text>
+
+          <!-- Divider -->
+          <line x1="184" y1="12" x2="184" y2="136" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="2,2"/>
+
+          <!-- Right half: RC bent-up bar Z2 with -200/+200 drift -->
+          <text x="200" y="22" font-size="9" font-weight="600" fill="#1a2744">弯起筋 Z2（总长均为 7390.78 mm）</text>
+          <!-- True elevation path (grey reference) -->
+          <polyline points="204,76 204,52 240,52 262,96 362,96 384,52 420,52 420,76" fill="none" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="3,2"/>
+          <!-- Drifted detail path: left top -200, right top +200 -->
+          <polyline points="214,76 214,52 232,52 254,96 354,96 376,52 422,52 422,76" fill="none" stroke="#b42318" stroke-width="2"/>
+          <text x="224" y="45" text-anchor="middle" font-size="8.2" font-weight="600" fill="#b42318">-200</text>
+          <text x="398" y="45" text-anchor="middle" font-size="8.2" font-weight="600" fill="#b42318">+200</text>
+          <text x="312" y="114" text-anchor="middle" font-size="8.5" fill="#b42318">总长一致绕过旧校验 · 4 处段长漂移</text>
+          <text x="312" y="132" text-anchor="middle" font-size="8.2" fill="#4a6285">虚线=立面真值 · 红实线=错段大样</text>
+        </svg>
+        <div class="metrics">
+          <span>2D装箱 <b class="m-bad">False (61.5%)</b></span>
+          <span>弯起筋逐段同步 <b class="m-bad">False (4 处偏差)</b></span>
+        </div>
+      </div>
+
+      <!-- Case 2 AFTER -->
+      <div class="panel after">
+        <div class="panel-bar">
+          <span>自动拆页 A3-1 / A3-2 + 单源逐段同步</span>
+          <span class="tag tag-pass">OK · sync=True</span>
+        </div>
+        <svg class="sheet" viewBox="0 0 430 148" xmlns="http://www.w3.org/2000/svg">
+          <!-- Left half: Two clean split A3 sheets -->
+          <rect x="10" y="12" width="154" height="46" fill="#f8fafc" stroke="#1b4f9c" stroke-width="1.1"/>
+          <rect x="16" y="20" width="98" height="30" fill="#e8eef5" stroke="#1b4f9c" stroke-width="1"/>
+          <text x="65" y="38" text-anchor="middle" font-size="8" fill="#1a2744">A3-1 · 配筋立面</text>
+          <text x="140" y="38" text-anchor="middle" font-family="'Geist Mono','Consolas',monospace" font-size="8" font-weight="600" fill="#166534">34.0% OK</text>
+
+          <rect x="10" y="68" width="154" height="46" fill="#f8fafc" stroke="#1b4f9c" stroke-width="1.1"/>
+          <rect x="16" y="76" width="76" height="30" fill="#e8eef5" stroke="#1b4f9c" stroke-width="1"/>
+          <text x="54" y="94" text-anchor="middle" font-size="8" fill="#1a2744">A3-2 · 截面大样</text>
+          <text x="130" y="94" text-anchor="middle" font-family="'Geist Mono','Consolas',monospace" font-size="8" font-weight="600" fill="#166534">27.5% OK</text>
+          <text x="87" y="132" text-anchor="middle" font-size="8.5" font-weight="600" fill="#166534">双图幅 2D 装箱全绿</text>
+
+          <line x1="184" y1="12" x2="184" y2="136" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="2,2"/>
+
+          <!-- Right half: Single-source aligned Z2 bar -->
+          <text x="200" y="22" font-size="9" font-weight="600" fill="#1a2744">compute_bent_bar_segments() 单源同步</text>
+          <polyline points="204,76 204,52 240,52 262,96 362,96 384,52 420,52 420,76" fill="none" stroke="#1b4f9c" stroke-width="2.2"/>
+          <text x="222" y="45" text-anchor="middle" font-family="'Geist Mono','Consolas',monospace" font-size="8" fill="#1b4f9c">630</text>
+          <text x="243" y="82" text-anchor="middle" font-family="'Geist Mono','Consolas',monospace" font-size="7.5" fill="#4a6285">735.4</text>
+          <text x="312" y="90" text-anchor="middle" font-family="'Geist Mono','Consolas',monospace" font-size="8.5" font-weight="600" fill="#1b4f9c">4300</text>
+          <text x="383" y="82" text-anchor="middle" font-family="'Geist Mono','Consolas',monospace" font-size="7.5" fill="#4a6285">735.4</text>
+          <text x="402" y="45" text-anchor="middle" font-family="'Geist Mono','Consolas',monospace" font-size="8" fill="#1b4f9c">630</text>
+          <text x="312" y="114" text-anchor="middle" font-size="8.5" font-weight="600" fill="#166534">7 段坐标与长度逐段 0.00 mm 误差</text>
+          <text x="312" y="132" text-anchor="middle" font-family="'Geist Mono','Consolas',monospace" font-size="8" fill="#4a6285">GB 50010-2010(2015) · L=7390.78 mm</text>
+        </svg>
+        <div class="metrics">
+          <span>拆页后 <b class="m-ok">34.0% / 27.5% OK</b></span>
+          <span>弯起筋同步 <b class="m-ok">True (0 误差)</b></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== ROW 3: DOCX + PDF DUAL AUDIT ==================== -->
+    <div class="row">
+      <div class="meta">
+        <div>
+          <div class="case-no">CASE 03 · DOCX &amp; PDF</div>
+          <div class="case-title">Word 与旧表双审门禁</div>
+          <div class="case-desc">精准区分假上标公式与合法 [1] / kN/m²，同时拦截灰底表头、路径/返工词泄露与 PDF 空白页。</div>
+        </div>
+        <div class="cmd">doc_table_qa.py audit-docx</div>
+      </div>
+
+      <!-- Case 3 BEFORE -->
+      <div class="panel">
+        <div class="panel-bar">
+          <span>AI 常见缺陷计算书（0-OMML）</span>
+          <span class="tag tag-fail">ok=False · 5 阻断 2 告警</span>
+        </div>
+        <div class="doc-box">
+          <div class="mini-page">
+            <h4>结构计算书（草稿）</h4>
+            <div class="eq-fake">σ = N / A = 185.4 N/mm<sup>2</sup> ≤ f = 215</div>
+            <table class="mini-tbl bad">
+              <tr><th>构件</th><th>规格</th><th>应力比</th></tr>
+              <tr><td>U1</td><td>2L100x10</td><td>0.84</td></tr>
+            </table>
+            <div class="leak">C:\Users\demo\calc_draft.py · 二轮返工未闭合</div>
+          </div>
+          <div class="blank-pg">
+            <div>页眉：结构计算书</div>
+            <div style="color:#b42318;font-weight:600;text-align:center;">BLANK_PAGE<br>纯页眉页码空页</div>
+            <div>— 2 —</div>
+          </div>
+        </div>
+        <div class="metrics">
+          <span>OMML <b class="m-bad">0</b></span>
+          <span>假公式 <b class="m-bad">拦截</b></span>
+          <span>灰底格 <b class="m-bad">3</b></span>
+          <span>路径/过程词 <b class="m-bad">3</b></span>
+          <span>空白页 <b class="m-bad">1</b></span>
+        </div>
+      </div>
+
+      <!-- Case 3 AFTER -->
+      <div class="panel after">
+        <div class="panel-bar">
+          <span>原生可编辑 OMML + 白底国标三线表</span>
+          <span class="tag tag-pass">ok=True · 0 阻断 0 误报</span>
+        </div>
+        <div class="doc-box">
+          <div class="mini-page">
+            <h4>一、承载力与稳定性验算</h4>
+            <div style="font-size:9.5px;color:#3d4f72;">依据 GB 50017-2017<sup>[1]</sup>，荷载 2.5 kN/m<sup>2</sup>（白名单放行）</div>
+            <div class="eq-omml">σ = N / A<sub>n</sub> = 185.4 ≤ f = 215 &nbsp; (1-1)</div>
+            <table class="mini-tbl ok">
+              <tr><th>构件编号</th><th>截面规格</th><th>应力比</th></tr>
+              <tr><td>U1</td><td>2L100×10</td><td>0.84</td></tr>
+            </table>
+          </div>
+          <div class="clean-pg">
+            <div style="font-family:'Geist Mono','Consolas',monospace;font-size:10px;font-weight:600;color:#1b4f9c;">DUAL AUDIT PASS</div>
+            <div>OMML 原生公式：3 条</div>
+            <div>[1] / m² 白名单 0 误报</div>
+            <div>PDF 空白页：0</div>
+          </div>
+        </div>
+        <div class="metrics">
+          <span>OMML <b class="m-ok">3 (可双击编辑)</b></span>
+          <span>灰底格 <b class="m-ok">0</b></span>
+          <span>路径泄露 <b class="m-ok">0</b></span>
+          <span>空白页 <b class="m-ok">0</b></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="footer">
+      <span>所有指标可运行 python -B examples/v41-audit-comparison/run_cases.py 一键复现</span>
+      <span>AutoCAD Master v4.1.0 · Blueprint Editorial Spec</span>
+    </div>
+  </div>
+</body>
+</html>

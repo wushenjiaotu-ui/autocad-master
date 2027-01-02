@@ -10,6 +10,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
+STANDARD_REF = "GB 50010-2010(2015)"
+
 # GB 50010-2010(2015) Table 4.1.3 & Table 4.1.4 (N/mm2 = MPa)
 CONCRETE_GRADES: dict[str, dict[str, float]] = {
     "C20": {"fc": 9.6,  "ft": 1.10, "ftk": 1.54, "Ec": 2.55e4, "alpha1": 1.0, "beta1": 0.80},
@@ -131,6 +133,7 @@ def design_rect_beam_flexure(
 
     return {
         "ok": True,
+        "standard_ref": STANDARD_REF,
         "concrete": concrete.upper(),
         "rebar": rebar.upper(),
         "M_kNm": round(M_kNm, 3),
@@ -214,6 +217,7 @@ def design_rect_beam_shear(
 
     return {
         "ok": bool(section_ok and strength_ok and rho_sv_ok and s_ok),
+        "standard_ref": STANDARD_REF,
         "V_kN": round(V_kN, 2),
         "V_max_kN": round(V_max_kN, 2),
         "section_ok": section_ok,
@@ -295,6 +299,7 @@ def design_t_beam_flexure(
 
     return {
         "ok": True,
+        "standard_ref": STANDARD_REF,
         "t_type": t_type,
         "concrete": c_key,
         "rebar": s_key,
@@ -330,6 +335,7 @@ def reduce_support_moment(
     sign = -1.0 if M_center_kNm < 0 else 1.0
     M_edge_mag = max(0.0, abs(M_center_kNm) - delta_M)
     return {
+        "standard_ref": STANDARD_REF,
         "M_center_kNm": round(M_center_kNm, 3),
         "delta_M_kNm": round(delta_M, 3),
         "M_edge_kNm": round(sign * M_edge_mag, 3),
@@ -350,6 +356,7 @@ def plastic_redistribution_moment(
     M_adj = M_elastic_kNm * (1.0 - beta_adj)
     return {
         "ok": bool(ok_beta and ok_xi),
+        "standard_ref": STANDARD_REF,
         "M_elastic_kNm": round(M_elastic_kNm, 3),
         "beta_adj": beta_adj,
         "M_redistributed_kNm": round(M_adj, 3),
@@ -442,6 +449,7 @@ def design_hanger_reinforcement(
     cap_ok = F_cap_kN >= abs(F_kN)
     return {
         "ok": bool(cap_ok and zone_ok),
+        "standard_ref": STANDARD_REF,
         "F_kN": round(abs(F_kN), 2),
         "h1_mm": round(h1, 1),
         "effective_zone_s_mm": round(s_zone, 1),
@@ -487,6 +495,7 @@ def check_crack_width_gb50010(
     ok = w_max <= w_lim_mm
     res: dict[str, Any] = {
         "ok": ok,
+        "standard_ref": STANDARD_REF,
         "Mq_kNm": round(abs(Mq_kNm), 3),
         "sigma_sq_MPa": round(sigma_sq, 2),
         "rho_te": round(rho_te, 5),
@@ -542,6 +551,7 @@ def check_deflection_gb50010(
     f_lim_mm = span_l0_mm / deflection_limit_denom
     return {
         "ok": bool(f_mm <= f_lim_mm),
+        "standard_ref": STANDARD_REF,
         "span_l0_mm": span_l0_mm,
         "Bs_Nmm2": round(Bs, 1),
         "B_long_Nmm2": round(B_long, 1),
@@ -577,6 +587,7 @@ def assert_resisting_moment_envelope(
             })
     res = {
         "ok": len(violations) == 0,
+        "standard_ref": STANDARD_REF,
         "stations_checked": len(x_stations),
         "min_margin_kNm": round(min_margin, 3),
         "violations": violations,
@@ -614,9 +625,295 @@ def assert_envelope_labels_disjoint(
         for gname, line in geoms:
             if tb.intersects(line):
                 violations.append({"text": str(item.get("text", "")), "hit": gname})
-    res = {"ok": len(violations) == 0, "checked_labels": len(label_boxes), "violations": violations}
+    res = {
+        "ok": len(violations) == 0,
+        "standard_ref": STANDARD_REF,
+        "checked_labels": len(label_boxes),
+        "violations": violations,
+    }
     if strict and not res["ok"]:
         raise AssertionError(f"Envelope label collisions detected: {violations[:5]}")
+    return res
+
+
+def compute_bent_bar_segments(
+    x_start_mm: float,
+    x_end_mm: float,
+    y_bot_mm: float,
+    y_top_mm: float,
+    bends: list[dict[str, Any]],
+    *,
+    bar_id: str = "",
+    left_hook_mm: float = 0.0,
+    right_hook_mm: float = 0.0,
+) -> dict[str, Any]:
+    """Derive exact bent-up bar vertices and per-segment lengths from a single spec source.
+
+    Each entry in ``bends`` specifies only the bottom bend point ``x_bot_mm`` plus either
+    ``bend_dx_mm`` or ``angle_deg`` (default 45 deg) and ``direction`` ('left' or 'right').
+    Top bend points and diagonal/horizontal segment lengths are derived deterministically
+    so beam elevation and unfolded bar detail share one single source of truth.
+    """
+    xs = float(x_start_mm)
+    xe = float(x_end_mm)
+    yb = float(y_bot_mm)
+    yt = float(y_top_mm)
+    if xe <= xs:
+        raise ValueError(f"x_end_mm ({xe}) must be > x_start_mm ({xs})")
+    if yt <= yb:
+        raise ValueError(f"y_top_mm ({yt}) must be > y_bot_mm ({yb})")
+    dy = yt - yb
+
+    parsed_bends: list[dict[str, Any]] = []
+    for idx, b in enumerate(bends):
+        direction = str(b.get("direction", "")).strip().lower()
+        if direction not in ("left", "right"):
+            raise ValueError(f"bends[{idx}].direction must be 'left' or 'right', got '{direction}'")
+        xb = float(b["x_bot_mm"])
+        if b.get("bend_dx_mm") is not None:
+            dx = float(b["bend_dx_mm"])
+            if dx <= 0.0:
+                raise ValueError(f"bends[{idx}].bend_dx_mm must be > 0")
+            angle = math.degrees(math.atan2(dy, dx))
+        else:
+            angle = float(b.get("angle_deg", 45.0))
+            if not (5.0 <= angle <= 85.0):
+                raise ValueError(f"bends[{idx}].angle_deg must be in [5, 85]")
+            dx = dy / math.tan(math.radians(angle))
+        xt = xb - dx if direction == "left" else xb + dx
+        diag_len = math.hypot(dx, dy)
+        parsed_bends.append({
+            "direction": direction,
+            "x_bot_mm": round(xb, 2),
+            "y_bot_mm": round(yb, 2),
+            "x_top_mm": round(xt, 2),
+            "y_top_mm": round(yt, 2),
+            "bend_dx_mm": round(dx, 2),
+            "bend_dy_mm": round(dy, 2),
+            "diag_len_mm": round(diag_len, 2),
+            "angle_deg": round(angle, 2),
+            "_xb": xb,
+            "_xt": xt,
+        })
+
+    # Build ordered vertices from left to right
+    raw_pts: list[tuple[str, float, float]] = []
+    if len(parsed_bends) == 0:
+        raw_pts = [("start", xs, yb), ("end", xe, yb)]
+        seg_meta = [("bottom_horiz", "horiz_bot")]
+    elif len(parsed_bends) == 1:
+        b0 = parsed_bends[0]
+        if b0["direction"] == "left":
+            if not (xs <= b0["_xt"] < b0["_xb"] <= xe):
+                raise ValueError(f"Invalid left-bend geometry: xs={xs}, xt={b0['_xt']}, xb={b0['_xb']}, xe={xe}")
+            raw_pts = [
+                ("start", xs, yt),
+                ("left_top_bend", b0["_xt"], yt),
+                ("left_bot_bend", b0["_xb"], yb),
+                ("end", xe, yb),
+            ]
+            seg_meta = [
+                ("left_top_horiz", "horiz_top"),
+                ("left_diag", "diag"),
+                ("bottom_horiz", "horiz_bot"),
+            ]
+        else:
+            if not (xs <= b0["_xb"] < b0["_xt"] <= xe):
+                raise ValueError(f"Invalid right-bend geometry: xs={xs}, xb={b0['_xb']}, xt={b0['_xt']}, xe={xe}")
+            raw_pts = [
+                ("start", xs, yb),
+                ("right_bot_bend", b0["_xb"], yb),
+                ("right_top_bend", b0["_xt"], yt),
+                ("end", xe, yt),
+            ]
+            seg_meta = [
+                ("bottom_horiz", "horiz_bot"),
+                ("right_diag", "diag"),
+                ("right_top_horiz", "horiz_top"),
+            ]
+    elif len(parsed_bends) == 2:
+        b_sorted = sorted(parsed_bends, key=lambda item: item["_xb"])
+        bl, br = b_sorted[0], b_sorted[1]
+        if bl["direction"] != "left" or br["direction"] != "right":
+            raise ValueError("Two-bend bar must have left bend direction='left' and right bend direction='right'")
+        if not (xs <= bl["_xt"] < bl["_xb"] <= br["_xb"] < br["_xt"] <= xe):
+            raise ValueError(
+                f"Invalid two-bend geometry: xs={xs}, xtL={bl['_xt']}, xbL={bl['_xb']}, "
+                f"xbR={br['_xb']}, xtR={br['_xt']}, xe={xe}"
+            )
+        raw_pts = [
+            ("start", xs, yt),
+            ("left_top_bend", bl["_xt"], yt),
+            ("left_bot_bend", bl["_xb"], yb),
+            ("right_bot_bend", br["_xb"], yb),
+            ("right_top_bend", br["_xt"], yt),
+            ("end", xe, yt),
+        ]
+        seg_meta = [
+            ("left_top_horiz", "horiz_top"),
+            ("left_diag", "diag"),
+            ("bottom_horiz", "horiz_bot"),
+            ("right_diag", "diag"),
+            ("right_top_horiz", "horiz_top"),
+        ]
+    else:
+        raise ValueError("compute_bent_bar_segments supports 0, 1, or 2 bends per bar")
+
+    # Optional vertical end hooks (downward from top bar end, upward from bottom bar end)
+    pts_coords: list[tuple[float, float]] = [(x, y) for _, x, y in raw_pts]
+    names_kinds = list(seg_meta)
+    if float(left_hook_mm) > 0.0:
+        sx, sy = pts_coords[0]
+        hy = sy - float(left_hook_mm) if abs(sy - yt) < 1e-6 else sy + float(left_hook_mm)
+        pts_coords.insert(0, (sx, hy))
+        names_kinds.insert(0, ("left_hook", "hook"))
+    if float(right_hook_mm) > 0.0:
+        ex, ey = pts_coords[-1]
+        hy = ey - float(right_hook_mm) if abs(ey - yt) < 1e-6 else ey + float(right_hook_mm)
+        pts_coords.append((ex, hy))
+        names_kinds.append(("right_hook", "hook"))
+
+    segments: list[dict[str, Any]] = []
+    total_len = 0.0
+    for idx, (seg_name, seg_kind) in enumerate(names_kinds):
+        p1 = pts_coords[idx]
+        p2 = pts_coords[idx + 1]
+        sdx = p2[0] - p1[0]
+        sdy = p2[1] - p1[1]
+        slen = math.hypot(sdx, sdy)
+        if slen <= 1e-6:
+            continue
+        total_len += slen
+        segments.append({
+            "name": seg_name,
+            "kind": seg_kind,
+            "p1": [round(p1[0], 2), round(p1[1], 2)],
+            "p2": [round(p2[0], 2), round(p2[1], 2)],
+            "dx_mm": round(sdx, 2),
+            "dy_mm": round(sdy, 2),
+            "length_mm": round(slen, 2),
+        })
+
+    clean_bends = [{k: v for k, v in b.items() if not k.startswith("_")} for b in parsed_bends]
+    return {
+        "ok": True,
+        "standard_ref": STANDARD_REF,
+        "bar_id": str(bar_id),
+        "points": [[round(x, 2), round(y, 2)] for x, y in pts_coords],
+        "bend_points": clean_bends,
+        "segments": segments,
+        "segment_lengths_mm": [s["length_mm"] for s in segments],
+        "total_length_mm": round(total_len, 2),
+    }
+
+
+def _extract_bar_segments(bar_or_segments: dict[str, Any] | list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if isinstance(bar_or_segments, dict):
+        segs = bar_or_segments.get("segments")
+        if not isinstance(segs, list):
+            raise ValueError("Expected dict containing 'segments' list")
+        return segs
+    return list(bar_or_segments)
+
+
+def assert_elevation_detail_bar_sync(
+    elevation_bar: dict[str, Any] | list[dict[str, Any]],
+    detail_bar: dict[str, Any] | list[dict[str, Any]],
+    *,
+    tol_mm: float = 1.0,
+    check_vectors: bool = True,
+    require_x_aligned: bool = False,
+    strict: bool = False,
+) -> dict[str, Any]:
+    """Assert per-segment length and geometry sync between elevation bar and unfolded bar detail.
+
+    Blocks total-length-preserving wrong-segment errors (e.g. shortening left top leg by 100 mm
+    while lengthening right top leg by 100 mm so the total sum still matches).
+    """
+    elev_segs = _extract_bar_segments(elevation_bar)
+    det_segs = _extract_bar_segments(detail_bar)
+
+    def _seg_len(s: dict[str, Any]) -> float:
+        if "length_mm" in s and s["length_mm"] is not None:
+            return float(s["length_mm"])
+        p1, p2 = s["p1"], s["p2"]
+        return math.hypot(float(p2[0]) - float(p1[0]), float(p2[1]) - float(p1[1]))
+
+    def _seg_dxy(s: dict[str, Any]) -> tuple[float, float] | None:
+        if "dx_mm" in s and "dy_mm" in s and s["dx_mm"] is not None and s["dy_mm"] is not None:
+            return (float(s["dx_mm"]), float(s["dy_mm"]))
+        if "p1" in s and "p2" in s:
+            return (float(s["p2"][0]) - float(s["p1"][0]), float(s["p2"][1]) - float(s["p1"][1]))
+        return None
+
+    total_elev = sum(_seg_len(s) for s in elev_segs)
+    total_det = sum(_seg_len(s) for s in det_segs)
+    total_diff = abs(total_elev - total_det)
+
+    violations: list[dict[str, Any]] = []
+    if len(elev_segs) != len(det_segs):
+        violations.append({
+            "kind": "segment_count_mismatch",
+            "elevation_count": len(elev_segs),
+            "detail_count": len(det_segs),
+        })
+    else:
+        for idx, (se, sd) in enumerate(zip(elev_segs, det_segs)):
+            name = str(se.get("name") or sd.get("name") or f"seg_{idx}")
+            le, ld = _seg_len(se), _seg_len(sd)
+            if abs(le - ld) > float(tol_mm) + 1e-6:
+                violations.append({
+                    "index": idx,
+                    "name": name,
+                    "kind": "segment_length_mismatch",
+                    "elevation_mm": round(le, 2),
+                    "detail_mm": round(ld, 2),
+                    "diff_mm": round(abs(le - ld), 2),
+                })
+            if se.get("kind") and sd.get("kind") and se["kind"] != sd["kind"]:
+                violations.append({
+                    "index": idx,
+                    "name": name,
+                    "kind": "segment_type_mismatch",
+                    "elevation_kind": se["kind"],
+                    "detail_kind": sd["kind"],
+                })
+            if check_vectors:
+                ve, vd = _seg_dxy(se), _seg_dxy(sd)
+                if ve is not None and vd is not None:
+                    if abs(ve[0] - vd[0]) > float(tol_mm) + 1e-6 or abs(ve[1] - vd[1]) > float(tol_mm) + 1e-6:
+                        violations.append({
+                            "index": idx,
+                            "name": name,
+                            "kind": "segment_vector_mismatch",
+                            "elevation_dxy": [round(ve[0], 2), round(ve[1], 2)],
+                            "detail_dxy": [round(vd[0], 2), round(vd[1], 2)],
+                        })
+            if require_x_aligned and ("p1" in se and "p2" in se and "p1" in sd and "p2" in sd):
+                x1_err = abs(float(se["p1"][0]) - float(sd["p1"][0]))
+                x2_err = abs(float(se["p2"][0]) - float(sd["p2"][0]))
+                if x1_err > float(tol_mm) + 1e-6 or x2_err > float(tol_mm) + 1e-6:
+                    violations.append({
+                        "index": idx,
+                        "name": name,
+                        "kind": "segment_x_alignment_mismatch",
+                        "x1_err_mm": round(x1_err, 2),
+                        "x2_err_mm": round(x2_err, 2),
+                    })
+
+    ok = len(violations) == 0
+    res = {
+        "ok": ok,
+        "standard_ref": STANDARD_REF,
+        "checked_segments": min(len(elev_segs), len(det_segs)),
+        "total_elevation_mm": round(total_elev, 2),
+        "total_detail_mm": round(total_det, 2),
+        "total_diff_mm": round(total_diff, 2),
+        "total_preserved_segment_mismatch": bool((not ok) and total_diff <= float(tol_mm) + 1e-6),
+        "violations": violations,
+    }
+    if strict and not ok:
+        raise AssertionError(f"Elevation vs detail bent-bar segment sync failed: {res}")
     return res
 
 

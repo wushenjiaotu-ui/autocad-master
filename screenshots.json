@@ -1,4 +1,7 @@
 [
-  "docs/truss_showcase_v3.png",
-  "examples/truss-showcase/truss_demo_a3_v3_mono.png"
+  "docs/v40_to_v41_diff_overview.png",
+  "docs/v41_workflow_overview.png",
+  "docs/v41_architecture_delta.png",
+  "docs/v41_engineering_before_after.png",
+  "docs/truss_showcase_v3.png"
 ]

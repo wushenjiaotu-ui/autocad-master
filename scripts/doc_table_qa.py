@@ -44,7 +44,11 @@ _HYGIENE_RULES: list[tuple[str, re.Pattern[str], str]] = [
     ("standalone_omit", re.compile(r"(?:^|[\s:：,，;；(（])(?:略|从略|见略)(?:$|[\s,，;；)）。.])"), "正式报表存在孤立“略/从略”偷懒表述"),
     ("raw_unit_ascii", re.compile(r"(?<![A-Za-z0-9_])m([23])(?![A-Za-z0-9_.])"), "粗糙 ASCII 单位 m2/m3，建议改用上标 m²/m³"),
     ("approx_symbol", re.compile(r"≈"), "工程量/计算式中出现估算符号 ≈，请核实是否为确切值"),
+    ("local_path_leak", re.compile(r"(?:[A-Za-z]:\\[^\s\"'<>，。；）\)]+|[A-Za-z]:/(?:Users|gemini|dsh|Program Files|Windows|Desktop|Documents)[^\s\"'<>，。；）\)]*)", re.IGNORECASE), "正文泄露本机绝对路径，交付前必须清理"),
+    ("process_word_leak", re.compile(r"交接文档|按用户要求|用户接受|未闭合|不得发布施工版"), "正文残留内部过程/AI 汇报口吻词，正式文档不得出现"),
 ]
+
+_PURE_PAGE_NUM_RE = re.compile(r"^\s*(?:第\s*\d+\s*页(?:\s*[/／]?\s*共\s*\d+\s*页)?|[-—–]?\s*\d+\s*[-—–]?)\s*$")
 
 _TABLE_NO_RE = re.compile(r"(?:附?表\s*[-－—]?\s*\d+(?:[\.\-－]\d+)*)")
 _PAGE_NO_RE = re.compile(r"第\s*(\d+)\s*页\s*[/／]?\s*共\s*(\d+)\s*页")
@@ -371,9 +375,10 @@ def hygiene_audit(doc: pymupdf.Document, *, repeat_threshold: float = 0.60) -> d
 
 
 def structure_audit(doc: pymupdf.Document) -> dict[str, Any]:
-    """Detect duplicate table numbers/titles (variant sheet leaks), blank pages, and page-number sequence breaks."""
+    """Detect duplicate table numbers/titles (variant sheet leaks), blank pages (including header/footer-only), and page-number sequence breaks."""
     table_no_pages: dict[str, list[dict[str, Any]]] = defaultdict(list)
     blank_pages: list[int] = []
+    blank_page_details: list[dict[str, Any]] = []
     page_num_issues: list[dict[str, Any]] = []
     prev_page_x: int | None = None
     prev_page_y: int | None = None
@@ -384,8 +389,38 @@ def structure_audit(doc: pymupdf.Document) -> dict[str, Any]:
         ph = float(page.rect.height)
         raw_txt = page.get_text("text") or ""
         non_ws = re.sub(r"\s+", "", raw_txt)
-        if len(non_ws) < 5 and len(page.get_drawings()) < 2 and len(page.get_images()) == 0:
+        n_images = len(page.get_images())
+        drawings = page.get_drawings()
+
+        if len(non_ws) < 5 and len(drawings) < 2 and n_images == 0:
             blank_pages.append(page_num)
+            blank_page_details.append({"code": "BLANK_PAGE", "page": page_num, "reason": "empty_page"})
+            continue
+
+        # Detect header/footer-only blank pages (e.g. stray Word page break leaving only running header & page number)
+        body_chars = 0
+        for blk in page.get_text("dict").get("blocks", []):
+            if blk.get("type") != 0:
+                continue
+            for ln in blk.get("lines", []):
+                y0, y1 = float(ln["bbox"][1]), float(ln["bbox"][3])
+                ymid = 0.5 * (y0 + y1)
+                if ph * 0.12 <= ymid <= ph * 0.88:
+                    s = "".join(str(sp.get("text", "")) for sp in ln.get("spans", [])).strip()
+                    if s and not _PURE_PAGE_NUM_RE.match(s):
+                        body_chars += len(re.sub(r"\s+", "", s))
+        body_drawings = 0
+        for d in drawings:
+            r = d.get("rect")
+            if r is not None and r.y0 >= ph * 0.12 and r.y1 <= ph * 0.88 and (r.width >= 3.0 or r.height >= 3.0):
+                body_drawings += 1
+        if body_chars < 3 and body_drawings == 0 and n_images == 0:
+            blank_pages.append(page_num)
+            blank_page_details.append({
+                "code": "BLANK_PAGE",
+                "page": page_num,
+                "reason": "header_footer_only_blank_page",
+            })
             continue
 
         # Extract header area (top 25% of page) to identify table number + title
@@ -457,6 +492,7 @@ def structure_audit(doc: pymupdf.Document) -> dict[str, Any]:
         "page_count": doc.page_count,
         "duplicate_tables": duplicate_tables,
         "blank_pages": blank_pages,
+        "blank_page_details": blank_page_details,
         "page_number_issues": page_num_issues,
     }
 
@@ -614,6 +650,339 @@ def run_full_audit(
     return report
 
 
+_M_OMATH = "{http://schemas.openxmlformats.org/officeDocument/2006/math}oMath"
+_DOCX_TODO_RE = re.compile(r"\b(?:TODO|TBD|FIXME)\b|\bDraft\b|暂填|待补")
+_DOCX_STALE_DIM_RE = re.compile(
+    r"(?:旧尺寸|旧截面|旧标高|旧比例|旧配筋|旧值)"
+    r"(?:\s*[：:]?\s*[0-9A-Za-z×xX*Φφ@./+\-]+(?:\s*[×xX*]\s*[0-9A-Za-zΦφ@./+\-]+)?)?"
+)
+_UNIT_SUPERSCRIPT_PREFIX_RE = re.compile(r"(?:^|[^A-Za-z])(?:m|cm|mm|dm|km)$", re.IGNORECASE)
+_SCI_TEN_PREFIX_RE = re.compile(r"(?:^|[^0-9A-Za-z])10$")
+_REF_CITATION_SUP_RE = re.compile(r"^\[\d+(?:[-,–]\d+)*\]$")
+_EQUATION_OP_RE = re.compile(r"(?:[=≤≥×÷≠±]|<=|>=)")
+_LOCAL_PATH_RE = re.compile(
+    r"(?:[A-Za-z]:\\[^\s\"'<>，。；）\)]+|[A-Za-z]:/(?:Users|gemini|dsh|Program Files|Windows|Desktop|Documents)[^\s\"'<>，。；）\)]*)",
+    re.IGNORECASE,
+)
+_PROCESS_WORD_RE = re.compile(r"交接文档|按用户要求|用户接受|未闭合|不得发布施工版")
+_WHITE_SHADING_VALS = {"", "auto", "ffffff", "none", "clear"}
+
+
+def _is_whitelisted_superscript(run_text: str, prefix: str) -> tuple[bool, str | None]:
+    rt = run_text.strip()
+    if not rt:
+        return True, "empty"
+    if _REF_CITATION_SUP_RE.fullmatch(rt):
+        return True, "reference_citation"
+    if rt in ("2", "3", "4", "-1", "-2", "-3") and _UNIT_SUPERSCRIPT_PREFIX_RE.search(prefix):
+        return True, "engineering_unit_power"
+    if re.fullmatch(r"[+\-−]?\d+", rt) and _SCI_TEN_PREFIX_RE.search(prefix):
+        return True, "scientific_ten_power"
+    return False, None
+
+
+def audit_docx(
+    docx_path: str | Path,
+    stale_tokens: list[str] | None = None,
+    *,
+    pdf_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Audit a .docx for fake (non-OMML) formulas, 0-OMML equation docs, shaded tables, paths/process leaks, and stale tokens.
+
+    False-positive guardrails (v4.1):
+      - Flags NON_NATIVE_FORMULA only when a paragraph has BOTH an equation operator (=, ≤, ≥, ×, ÷, etc.)
+        AND non-whitelisted superscript/subscript runs AND zero m:oMath.
+      - Whitelists reference citations (^[1], [1-3]) and engineering unit/scientific powers (m², mm⁴, cm⁴, 10ⁿ).
+      - Downgrades bare inline variable subscripts without operators (e.g. f_y, L_0) to non-blocking info.
+      - Emits ZERO_OMML_EQUATIONS when >= 3 equation paragraphs exist with omml_equations == 0.
+      - Scans table cells for non-white w:shd fills (SHADED_TABLE_HEADER warning).
+      - Scans for local absolute paths and internal process/AI-report wording leaks.
+    """
+    from docx import Document
+    from docx.oxml.ns import qn
+
+    p_path = Path(docx_path).resolve()
+    if not p_path.is_file():
+        raise FileNotFoundError(f"DOCX file not found: {p_path}")
+    doc = Document(str(p_path))
+    body = doc.element.body
+    w_p = qn("w:p")
+    w_r = qn("w:r")
+    w_t = qn("w:t")
+    w_rpr = qn("w:rPr")
+    w_vert = qn("w:vertAlign")
+    w_val = qn("w:val")
+    w_tbl = qn("w:tbl")
+    w_tr = qn("w:tr")
+    w_tc = qn("w:tc")
+    w_tcpr = qn("w:tcPr")
+    w_shd = qn("w:shd")
+    w_fill = qn("w:fill")
+
+    paragraphs = list(body.iter(w_p))
+    omml_equations = sum(1 for _ in body.iter(_M_OMATH))
+
+    non_native_formula_suspects: list[dict[str, Any]] = []
+    inline_script_info: list[dict[str, Any]] = []
+    equation_paragraphs_without_omml: list[dict[str, Any]] = []
+    stale_dimension_hits: list[dict[str, Any]] = []
+    stale_token_hits: list[dict[str, Any]] = []
+    forbidden_word_hits: list[dict[str, Any]] = []
+    local_path_hits: list[dict[str, Any]] = []
+    process_word_hits: list[dict[str, Any]] = []
+    shaded_table_cells: list[dict[str, Any]] = []
+    tokens = [str(t) for t in (stale_tokens or []) if str(t)]
+
+    for p_idx, para in enumerate(paragraphs):
+        has_math = any(True for _ in para.iter(_M_OMATH))
+        parts: list[str] = []
+        hygiene_parts: list[str] = []
+        prefix = ""
+        script_runs: list[dict[str, Any]] = []
+        _sup_map = {"2": "²", "3": "³", "4": "⁴"}
+        for run in para.iter(w_r):
+            run_text = "".join((t.text or "") for t in run.iter(w_t))
+            va = None
+            rpr = run.find(w_rpr)
+            if rpr is not None:
+                vert = rpr.find(w_vert)
+                if vert is not None:
+                    va = vert.get(w_val)
+            hyg_piece = run_text
+            if va in ("superscript", "subscript"):
+                if va == "superscript":
+                    wl_ok, wl_reason = _is_whitelisted_superscript(run_text, prefix)
+                    if wl_reason == "engineering_unit_power" and run_text.strip() in _sup_map:
+                        hyg_piece = _sup_map[run_text.strip()]
+                else:
+                    wl_ok, wl_reason = (not run_text.strip()), ("empty" if not run_text.strip() else None)
+                script_runs.append({
+                    "text": run_text,
+                    "vert_align": va,
+                    "is_unit": wl_reason in ("engineering_unit_power", "scientific_ten_power"),
+                    "is_whitelisted": wl_ok,
+                    "whitelist_reason": wl_reason,
+                })
+            parts.append(run_text)
+            hygiene_parts.append(hyg_piece)
+            prefix += run_text
+        text = "".join(parts).strip()
+        hygiene_text = "".join(hygiene_parts).strip()
+        if not text:
+            continue
+
+        has_eq_op = bool(_EQUATION_OP_RE.search(text))
+        if has_eq_op and not has_math:
+            equation_paragraphs_without_omml.append({
+                "paragraph_index": p_idx,
+                "excerpt": text[:80],
+            })
+
+        if script_runs and not has_math:
+            non_wl = [r for r in script_runs if not r["is_whitelisted"]]
+            if non_wl:
+                if has_eq_op:
+                    non_native_formula_suspects.append({
+                        "text": text,
+                        "paragraph_index": p_idx,
+                        "script_runs": len(non_wl),
+                        "script_details": script_runs,
+                        "excerpt": text[:80],
+                    })
+                else:
+                    inline_script_info.append({
+                        "severity": "info",
+                        "paragraph_index": p_idx,
+                        "script_runs": len(non_wl),
+                        "excerpt": text[:80],
+                        "note": "无运算符的正文孤立上下标（如变量符号），已降级为 info 不拦截。",
+                    })
+
+        for m in _DOCX_STALE_DIM_RE.finditer(text):
+            stale_dimension_hits.append({
+                "matched": m.group(0),
+                "paragraph_index": p_idx,
+                "excerpt": text[:100],
+            })
+
+        for token in tokens:
+            start = 0
+            while True:
+                pos = text.find(token, start)
+                if pos < 0:
+                    break
+                stale_token_hits.append({
+                    "token": token,
+                    "paragraph_index": p_idx,
+                    "position": pos,
+                    "excerpt": text[max(0, pos - 24): pos + len(token) + 24],
+                })
+                start = pos + max(1, len(token))
+
+        for m in _LOCAL_PATH_RE.finditer(text):
+            local_path_hits.append({
+                "matched": m.group(0),
+                "paragraph_index": p_idx,
+                "excerpt": text[:100],
+            })
+
+        for m in _PROCESS_WORD_RE.finditer(text):
+            process_word_hits.append({
+                "matched": m.group(0),
+                "paragraph_index": p_idx,
+                "excerpt": text[:100],
+            })
+
+        for rule, pat, hint in _HYGIENE_RULES:
+            if rule in ("local_path_leak", "process_word_leak"):
+                continue
+            rx = _DOCX_TODO_RE if rule == "todo_or_draft" else pat
+            scan_src = hygiene_text if rule == "raw_unit_ascii" else text
+            for m in rx.finditer(scan_src):
+                forbidden_word_hits.append({
+                    "rule": rule,
+                    "matched": m.group(0),
+                    "paragraph_index": p_idx,
+                    "sample": text[:60],
+                    "hint": hint,
+                })
+                if len(forbidden_word_hits) >= 80:
+                    break
+
+    # Scan table cells for non-white w:shd fills (AI grey-blue / light-yellow header shading)
+    for t_idx, tbl in enumerate(body.iter(w_tbl)):
+        for r_idx, tr in enumerate(tbl.findall(w_tr)):
+            for c_idx, tc in enumerate(tr.findall(w_tc)):
+                tcpr = tc.find(w_tcpr)
+                if tcpr is None:
+                    continue
+                shd = tcpr.find(w_shd)
+                if shd is None:
+                    continue
+                fill = str(shd.get(w_fill) or "").strip().lower()
+                if fill not in _WHITE_SHADING_VALS:
+                    cell_txt = "".join((t.text or "") for t in tc.iter(w_t)).strip()[:40]
+                    shaded_table_cells.append({
+                        "table_index": t_idx,
+                        "row_index": r_idx,
+                        "col_index": c_idx,
+                        "fill": fill.upper(),
+                        "text": cell_txt,
+                    })
+
+    issues: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
+    if non_native_formula_suspects:
+        issues.append({
+            "code": "NON_NATIVE_FORMULA",
+            "count": len(non_native_formula_suspects),
+            "message": "检测到用普通文本+上标/下标 run 拼出的假公式；请改用 Word 原生 OMML 公式对象（scripts/docx_math_helper.py）。",
+        })
+    if omml_equations == 0 and len(equation_paragraphs_without_omml) >= 3:
+        issues.append({
+            "code": "ZERO_OMML_EQUATIONS",
+            "equation_paragraphs": len(equation_paragraphs_without_omml),
+            "message": f"全文检测到 {len(equation_paragraphs_without_omml)} 处含运算符算式但原生 OMML 公式数为 0；请调用 scripts/docx_math_helper.py 改写为 Word 原生公式。",
+        })
+    for h in stale_dimension_hits:
+        issues.append({
+            "code": "STALE_DIMENSION",
+            "matched": h["matched"],
+            "paragraph_index": h["paragraph_index"],
+            "message": f"正文残留旧尺寸/旧稿表述：{h['matched']}",
+        })
+    for h in stale_token_hits:
+        issues.append({
+            "code": "STALE_TOKEN",
+            "token": h["token"],
+            "paragraph_index": h["paragraph_index"],
+            "message": f"正文残留待替换旧值：{h['token']}",
+        })
+    if local_path_hits:
+        issues.append({
+            "code": "LOCAL_PATH_LEAK",
+            "count": len(local_path_hits),
+            "message": "正文泄露本机绝对路径，正式交付文档必须清理。",
+        })
+    if process_word_hits:
+        issues.append({
+            "code": "PROCESS_WORD_LEAK",
+            "count": len(process_word_hits),
+            "message": "正文残留内部交接/过程审批词，正式计算书不得出现。",
+        })
+    if forbidden_word_hits:
+        issues.append({
+            "code": "FORBIDDEN_WORD",
+            "count": len(forbidden_word_hits),
+            "rules": sorted({h["rule"] for h in forbidden_word_hits}),
+            "message": "正文残留草稿/占位/偷懒表述，正式计算书不得出现。",
+        })
+    if omml_equations == 0:
+        warnings.append({
+            "code": "no_native_omml",
+            "severity": "warning",
+            "message": "未检测到 Word 原生 OMML 公式对象（m:oMath）；若本文件不含公式可忽略，否则请核查。",
+        })
+    if shaded_table_cells:
+        warnings.append({
+            "code": "SHADED_TABLE_HEADER",
+            "severity": "warning",
+            "count": len(shaded_table_cells),
+            "message": f"检测到 {len(shaded_table_cells)} 个带非白底色填充（w:shd）的表格单元格，正式工程三线表/国标表建议清除底色。",
+        })
+    if inline_script_info:
+        warnings.append({
+            "code": "INLINE_VARIABLE_SCRIPTS_INFO",
+            "severity": "info",
+            "count": len(inline_script_info),
+            "message": f"检测到 {len(inline_script_info)} 处无运算符的正文上下标变量（info，不拦截）。",
+        })
+
+    pdf_audit_res: dict[str, Any] | None = None
+    if pdf_path is not None:
+        pdf_audit_res = run_full_audit(Path(pdf_path))
+        if pdf_audit_res["structure_audit"].get("blank_pages"):
+            issues.append({
+                "code": "BLANK_PAGE",
+                "pages": pdf_audit_res["structure_audit"]["blank_pages"],
+                "message": f"配套 PDF 检测到空白页：{pdf_audit_res['structure_audit']['blank_pages']}",
+            })
+
+    ok = len(issues) == 0 and (pdf_audit_res is None or bool(pdf_audit_res.get("ok", False)))
+    res: dict[str, Any] = {
+        "ok": ok,
+        "file": str(p_path),
+        "omml_equations": omml_equations,
+        "has_native_omml": omml_equations > 0,
+        "equation_paragraphs_without_omml": len(equation_paragraphs_without_omml),
+        "non_native_formula_suspects": non_native_formula_suspects,
+        "inline_script_info": inline_script_info,
+        "stale_dimension_hits": stale_dimension_hits,
+        "stale_token_hits": stale_token_hits,
+        "local_path_hits": local_path_hits,
+        "process_word_hits": process_word_hits,
+        "forbidden_word_hits": forbidden_word_hits,
+        "shaded_table_cells": shaded_table_cells[:40],
+        "issues": issues,
+        "warnings": warnings,
+        "summary": {
+            "omml_equations": omml_equations,
+            "equation_paragraphs_without_omml": len(equation_paragraphs_without_omml),
+            "non_native_formula_suspects": len(non_native_formula_suspects),
+            "inline_script_info": len(inline_script_info),
+            "stale_dimension_hits": len(stale_dimension_hits),
+            "stale_token_hits": len(stale_token_hits),
+            "local_path_hits": len(local_path_hits),
+            "process_word_hits": len(process_word_hits),
+            "forbidden_word_hits": len(forbidden_word_hits),
+            "shaded_table_cells": len(shaded_table_cells),
+        },
+    }
+    if pdf_audit_res is not None:
+        res["pdf_audit"] = pdf_audit_res
+    return res
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Deterministic PDF table QA detector & visual sampler")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -635,38 +1004,51 @@ def main() -> int:
     p_vs.add_argument("--max-pages", type=int, default=8)
     p_vs.add_argument("--manifest", default=None)
 
+    p_dx = sub.add_parser("audit-docx", help="Audit DOCX: native OMML, fake formulas, shaded tables, paths/process leaks, stale tokens")
+    p_dx.add_argument("docx")
+    p_dx.add_argument("--stale-token", dest="stale_tokens", action="append", default=[],
+                      help="Explicit stale value/token to search for (repeatable)")
+    p_dx.add_argument("--pdf", default=None, help="Optional companion PDF to run joint BLANK_PAGE/clip/font/hygiene audit")
+
     args = parser.parse_args()
     try:
-        pdf_p = Path(args.pdf).resolve()
-        if args.cmd == "audit":
-            res = run_full_audit(
-                pdf_p,
-                sample_dir=Path(args.sample_dir) if args.sample_dir else None,
-                dpi=args.dpi,
-                manifest_path=Path(args.manifest) if args.manifest else None,
-            )
-        elif args.cmd == "visual-sample":
-            full_for_sample = run_full_audit(pdf_p)
-            res = visual_sample(
-                pdf_p,
-                Path(args.out_dir),
-                dpi=args.dpi,
-                max_pages=args.max_pages,
-                manifest_path=Path(args.manifest) if args.manifest else None,
-                audit_data=full_for_sample,
+        if args.cmd == "audit-docx":
+            res = audit_docx(
+                Path(args.docx).resolve(),
+                stale_tokens=args.stale_tokens or None,
+                pdf_path=Path(args.pdf).resolve() if args.pdf else None,
             )
         else:
-            with pymupdf.open(str(pdf_p)) as doc:
-                if args.cmd == "font-audit":
-                    res = font_audit(doc)
-                elif args.cmd == "clip-audit":
-                    res = clip_audit(doc)
-                elif args.cmd == "hygiene-audit":
-                    res = hygiene_audit(doc)
-                elif args.cmd == "structure-audit":
-                    res = structure_audit(doc)
-                else:
-                    raise ValueError(f"Unknown command: {args.cmd}")
+            pdf_p = Path(args.pdf).resolve()
+            if args.cmd == "audit":
+                res = run_full_audit(
+                    pdf_p,
+                    sample_dir=Path(args.sample_dir) if args.sample_dir else None,
+                    dpi=args.dpi,
+                    manifest_path=Path(args.manifest) if args.manifest else None,
+                )
+            elif args.cmd == "visual-sample":
+                full_for_sample = run_full_audit(pdf_p)
+                res = visual_sample(
+                    pdf_p,
+                    Path(args.out_dir),
+                    dpi=args.dpi,
+                    max_pages=args.max_pages,
+                    manifest_path=Path(args.manifest) if args.manifest else None,
+                    audit_data=full_for_sample,
+                )
+            else:
+                with pymupdf.open(str(pdf_p)) as doc:
+                    if args.cmd == "font-audit":
+                        res = font_audit(doc)
+                    elif args.cmd == "clip-audit":
+                        res = clip_audit(doc)
+                    elif args.cmd == "hygiene-audit":
+                        res = hygiene_audit(doc)
+                    elif args.cmd == "structure-audit":
+                        res = structure_audit(doc)
+                    else:
+                        raise ValueError(f"Unknown command: {args.cmd}")
     except Exception as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2))
         return 1

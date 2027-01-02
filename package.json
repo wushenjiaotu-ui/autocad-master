@@ -1,7 +1,7 @@
 {
   "name": "dsh-autocad-master",
-  "version": "4.0.0",
-  "description": "Deterministic AutoCAD 2016-2026/DXF GB drafting, Revit 2016-2020 offline C# 5 compile-verify & addin deployment, GB 50017 steel truss & GB 50010 RC deep verification, legacy Excel/Word/PDF table fidelity & anti-clipping multimodal QA, and Office/WPS-compatible editable Word OMML calculation-book skill bundle for DeepSeek Harness (dsh).",
+  "version": "4.1.0",
+  "description": "Deterministic AutoCAD (2018/2025 tested) / DXF GB drafting, Revit (2016 end-to-end / 2020 offline compile verified) C# 5 compile-verify & addin deployment, GB 50017-2017 steel truss & GB 50010-2010(2015) RC deep verification, non-invasive DXF/DOCX/PDF QA gates, legacy Excel table fidelity, and editable Word OMML calculation-book skill bundle for DeepSeek Harness (dsh).",
   "type": "module",
   "main": "./lib/index.js",
   "exports": {
@@ -20,6 +20,8 @@
     "cordis.patch.yml",
     "screenshots.json",
     "requirements.txt",
+    "requirements-tested.txt",
+    "CHANGELOG.md",
     "README.md",
     "README.en.md",
     "LICENSE"

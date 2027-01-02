@@ -1,0 +1,254 @@
+{
+  "version": "4.1.0",
+  "case1_dxf_deep_audit": {
+    "before_dxf": "case1_before_node.dxf",
+    "after_dxf": "case1_after_node.dxf",
+    "before": {
+      "audit_grade": "FAIL",
+      "all_clean": false,
+      "drawing_clean": false,
+      "structure_clean": false,
+      "verified_complete": false,
+      "broken_dimension_blocks": 1,
+      "text_out_of_frame": 1,
+      "member_clearance_ok": false,
+      "member_clearance_violations": 1,
+      "steel_concrete_penetrations": 1,
+      "engineering_lint": 7,
+      "text_line_collisions": 2,
+      "dimension_count": 1,
+      "warnings_count": 14
+    },
+    "after": {
+      "audit_grade": "FULL_PASS",
+      "all_clean": true,
+      "drawing_clean": true,
+      "structure_clean": true,
+      "verified_complete": true,
+      "broken_dimension_blocks": 0,
+      "text_out_of_frame": 0,
+      "member_clearance_ok": true,
+      "member_clearance_violations": 0,
+      "steel_concrete_penetrations": 0,
+      "engineering_lint": 0,
+      "text_line_collisions": 0,
+      "dimension_count": 1,
+      "warnings_count": 0
+    }
+  },
+  "case2_rc_layout_and_bent_bar": {
+    "sheet_capacity": {
+      "before_single_a3l": {
+        "verdict": "RECOMMEND_SPLIT_SHEET",
+        "occupancy_ratio": 0.614585,
+        "can_pack_2d": false,
+        "packing_status": "CANNOT_PACK_2D",
+        "warnings": []
+      },
+      "after_split_sheet1": {
+        "verdict": "OK",
+        "occupancy_ratio": 0.339582,
+        "can_pack_2d": true,
+        "packing_positions": [
+          {
+            "name": "主梁弯矩包络与配筋立面 1:40",
+            "x": 0.0,
+            "y": 0.0,
+            "width": 246.0,
+            "height": 133.0
+          }
+        ]
+      },
+      "after_split_sheet2": {
+        "verdict": "OK",
+        "occupancy_ratio": 0.275003,
+        "can_pack_2d": true,
+        "packing_positions": [
+          {
+            "name": "跨中与支座截面配筋 1:15",
+            "x": 0.0,
+            "y": 0.0,
+            "width": 184.0,
+            "height": 144.0
+          }
+        ]
+      }
+    },
+    "bent_bar_sync": {
+      "bar_id": "Z2",
+      "total_length_mm": 7390.78,
+      "drifted_total_length_mm": 7390.78,
+      "before_drifted_sync_ok": false,
+      "before_drifted_violation_count": 4,
+      "before_drifted_errors": [],
+      "after_single_source_sync_ok": true,
+      "segments": [
+        {
+          "name": "left_hook",
+          "kind": "hook",
+          "p1": [
+            0.0,
+            385.0
+          ],
+          "p2": [
+            0.0,
+            565.0
+          ],
+          "dx_mm": 0.0,
+          "dy_mm": 180.0,
+          "length_mm": 180.0
+        },
+        {
+          "name": "left_top_horiz",
+          "kind": "horiz_top",
+          "p1": [
+            0.0,
+            565.0
+          ],
+          "p2": [
+            630.0,
+            565.0
+          ],
+          "dx_mm": 630.0,
+          "dy_mm": 0.0,
+          "length_mm": 630.0
+        },
+        {
+          "name": "left_diag",
+          "kind": "diag",
+          "p1": [
+            630.0,
+            565.0
+          ],
+          "p2": [
+            1150.0,
+            45.0
+          ],
+          "dx_mm": 520.0,
+          "dy_mm": -520.0,
+          "length_mm": 735.39
+        },
+        {
+          "name": "bottom_horiz",
+          "kind": "horiz_bot",
+          "p1": [
+            1150.0,
+            45.0
+          ],
+          "p2": [
+            5450.0,
+            45.0
+          ],
+          "dx_mm": 4300.0,
+          "dy_mm": 0.0,
+          "length_mm": 4300.0
+        },
+        {
+          "name": "right_diag",
+          "kind": "diag",
+          "p1": [
+            5450.0,
+            45.0
+          ],
+          "p2": [
+            5970.0,
+            565.0
+          ],
+          "dx_mm": 520.0,
+          "dy_mm": 520.0,
+          "length_mm": 735.39
+        },
+        {
+          "name": "right_top_horiz",
+          "kind": "horiz_top",
+          "p1": [
+            5970.0,
+            565.0
+          ],
+          "p2": [
+            6600.0,
+            565.0
+          ],
+          "dx_mm": 630.0,
+          "dy_mm": 0.0,
+          "length_mm": 630.0
+        },
+        {
+          "name": "right_hook",
+          "kind": "hook",
+          "p1": [
+            6600.0,
+            565.0
+          ],
+          "p2": [
+            6600.0,
+            385.0
+          ],
+          "dx_mm": 0.0,
+          "dy_mm": -180.0,
+          "length_mm": 180.0
+        }
+      ],
+      "points": [
+        [
+          0.0,
+          385.0
+        ],
+        [
+          0.0,
+          565.0
+        ],
+        [
+          630.0,
+          565.0
+        ],
+        [
+          1150.0,
+          45.0
+        ],
+        [
+          5450.0,
+          45.0
+        ],
+        [
+          5970.0,
+          565.0
+        ],
+        [
+          6600.0,
+          565.0
+        ],
+        [
+          6600.0,
+          385.0
+        ]
+      ]
+    }
+  },
+  "case3_docx_pdf_dual_audit": {
+    "before": {
+      "ok": false,
+      "omml_equations": 0,
+      "shaded_table_cells": 3,
+      "local_path_hits": 1,
+      "process_word_hits": 2,
+      "issue_and_warning_codes": {
+        "NON_NATIVE_FORMULA": 1,
+        "ZERO_OMML_EQUATIONS": 1,
+        "LOCAL_PATH_LEAK": 1,
+        "PROCESS_WORD_LEAK": 1,
+        "BLANK_PAGE": 1,
+        "no_native_omml": 1,
+        "SHADED_TABLE_HEADER": 1
+      }
+    },
+    "after": {
+      "ok": true,
+      "omml_equations": 3,
+      "shaded_table_cells": 0,
+      "local_path_hits": 0,
+      "process_word_hits": 0,
+      "issue_and_warning_codes": {}
+    }
+  }
+}

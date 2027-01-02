@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AutoCAD Master v4.0 → v4.1 架构增量对比</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:       #f4f7fb;
+      --color-paper-2:     #e8eef5;
+      --color-ink:         #1a2744;
+      --color-ink-strong:  #ffffff;
+      --color-muted:       #3d4f72;
+      --color-soft:        #4a6285;
+      --color-rule-solid:  #b7c3d4;
+      --color-accent:      #1b4f9c;
+      --color-accent-tint: rgba(27, 79, 156, 0.08);
+      --font-sans:         'Geist', 'Microsoft YaHei', 'PingFang SC', system-ui, sans-serif;
+      --font-mono:         'Geist Mono', 'Consolas', ui-monospace, monospace;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      margin: 0;
+      padding: 36px 44px 32px;
+      width: 1208px;
+    }
+
+    .frame { width: 1120px; margin: 0 auto; }
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      color: var(--color-accent);
+      margin-bottom: 8px;
+    }
+
+    h1 {
+      font-family: var(--font-sans);
+      font-size: 26px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      line-height: 1.2;
+      color: var(--color-ink);
+      margin-bottom: 6px;
+    }
+
+    .subtitle {
+      font-size: 13px;
+      color: var(--color-muted);
+      margin-bottom: 20px;
+    }
+
+    .diagram-container { width: 100%; overflow-x: auto; }
+    svg { width: 100%; min-width: 1120px; display: block; }
+
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">ARCHITECTURE DELTA · V4.0.0 → V4.1.0</p>
+    <h1>v4.0 到 v4.1 核心升级与拓扑变化对照</h1>
+    <p class="subtitle">基于多轮双学科工程出图与真机验收日志补齐 6 大审计盲区，新增需求核销与防刷绿盲审闸门，封闭未验直出路径。</p>
+
+    <div class="diagram-container">
+      <svg data-diagram="architecture-delta" viewBox="0 0 1120 596" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="acm-delta-title acm-delta-desc">
+        <title id="acm-delta-title">AutoCAD Master v4.0 到 v4.1 架构增量对比</title>
+        <desc id="acm-delta-desc">三栏对比展示 v4.0.0（左）、核心变更账本（中）与 v4.1.0（右）：四项现有模块原地强化，移除无核销直出路径，新增 checklist_gate 阻断闸门统一拦截未核销、假公式、空 *D* 块与批量刷绿。</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#3d4f72"/>
+          </marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#1b4f9c"/>
+          </marker>
+          <marker id="arrow-muted" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#4a6285"/>
+          </marker>
+          <pattern id="bp-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+            <path d="M 24 0 L 0 0 0 24" fill="none" stroke="rgba(27,79,156,0.05)" stroke-width="1"/>
+          </pattern>
+        </defs>
+
+        <!-- Background -->
+        <rect x="0" y="0" width="1120" height="596" fill="#f4f7fb"/>
+        <rect x="0" y="0" width="1120" height="528" fill="url(#bp-grid)"/>
+
+        <!-- Panel Frames (Before | Changes Ledger | After) -->
+        <rect x="16" y="16" width="336" height="500" rx="6" fill="#e8eef5" stroke="#b7c3d4" stroke-width="1"/>
+        <text x="32" y="40" font-family="'Geist Mono','Consolas',monospace" font-size="10.5" font-weight="600" letter-spacing="0.14em" fill="#4a6285">BEFORE · V4.0.0</text>
+
+        <rect x="376" y="16" width="368" height="500" rx="6" fill="#f4f7fb" stroke="#b7c3d4" stroke-width="1"/>
+        <text x="392" y="40" font-family="'Geist Mono','Consolas',monospace" font-size="10.5" font-weight="600" letter-spacing="0.14em" fill="#1b4f9c">CHANGES LEDGER · V4.0 → V4.1</text>
+        <line x1="392" y1="52" x2="728" y2="52" stroke="#b7c3d4" stroke-width="1"/>
+
+        <rect x="768" y="16" width="336" height="500" rx="6" fill="#e8eef5" stroke="#1b4f9c" stroke-width="1.2"/>
+        <text x="784" y="40" font-family="'Geist Mono','Consolas',monospace" font-size="10.5" font-weight="600" letter-spacing="0.14em" fill="#1b4f9c">AFTER · V4.1.0</text>
+
+        <!-- ==================== BEFORE SNAPSHOT (v4.0.0) ==================== -->
+        <g data-snapshot="before" data-grid="336 464 4" transform="translate(16 52)">
+          <!-- Relationships (drawn before components) -->
+          <path data-kind="relationship" data-object-id="rel_layout_inspect" data-status="unchanged"
+                data-signature="dxf-output" data-from="cad_layout" data-to="cad_inspect"
+                d="M 88 88 L 88 136" fill="none" stroke="#3d4f72" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+          <path data-kind="relationship" data-object-id="rel_struct_inspect" data-status="unchanged"
+                data-signature="spec-and-assertions" data-from="struct_helpers" data-to="cad_inspect"
+                d="M 248 88 L 248 104 Q 248 112 240 112 L 152 112 Q 144 112 144 120 L 144 136"
+                fill="none" stroke="#3d4f72" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+          <!-- Direct release paths REMOVED in v4.1 -->
+          <path data-kind="relationship" data-object-id="rel_inspect_direct" data-status="removed"
+                data-signature="unverified-direct-release" data-from="cad_inspect" data-to="delivery"
+                d="M 88 228 L 88 388" fill="none" stroke="#4a6285" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#arrow-muted)"/>
+
+          <path data-kind="relationship" data-object-id="rel_doc_direct" data-status="removed"
+                data-signature="pdf-only-direct-release" data-from="doc_qa" data-to="delivery"
+                d="M 248 228 L 248 388" fill="none" stroke="#4a6285" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#arrow-muted)"/>
+
+          <!-- Components -->
+          <g data-kind="component" data-object-id="cad_layout" data-status="changed"
+             data-signature="sheet-area-only;basic-occlusion">
+            <rect data-role="bounds" x="16" y="12" width="144" height="76" rx="6" fill="#f4f7fb" stroke="#1a2744" stroke-width="1.2"/>
+            <text x="24" y="30" font-family="'Geist Mono','Consolas',monospace" font-size="9" font-weight="600" fill="#4a6285">Δ cad_layout</text>
+            <text x="24" y="50" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" font-weight="600" fill="#1a2744">图幅与遮挡助手</text>
+            <text x="24" y="70" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#3d4f72">仅按面积比估算</text>
+          </g>
+
+          <g data-kind="component" data-object-id="struct_helpers" data-status="changed"
+             data-signature="truss-6-asserts;rc-total-length-only">
+            <rect data-role="bounds" x="176" y="12" width="144" height="76" rx="6" fill="#f4f7fb" stroke="#1a2744" stroke-width="1.2"/>
+            <text x="184" y="30" font-family="'Geist Mono','Consolas',monospace" font-size="9" font-weight="600" fill="#4a6285">Δ struct_helpers</text>
+            <text x="184" y="50" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" font-weight="600" fill="#1a2744">钢混验算助手</text>
+            <text x="184" y="70" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#3d4f72">6 断言 · 仅验总长</text>
+          </g>
+
+          <g data-kind="component" data-object-id="cad_inspect" data-status="changed"
+             data-signature="top-level-only;ttf-1.05;single-bool-clean">
+            <rect data-role="bounds" x="16" y="140" width="144" height="88" rx="6" fill="#f4f7fb" stroke="#1a2744" stroke-width="1.2"/>
+            <text x="24" y="158" font-family="'Geist Mono','Consolas',monospace" font-size="9" font-weight="600" fill="#4a6285">Δ cad_inspect</text>
+            <text x="24" y="178" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" font-weight="600" fill="#1a2744">DXF 基础体检</text>
+            <text x="24" y="198" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#3d4f72">顶层扫描 1.05×h</text>
+            <text x="24" y="216" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#4a6285">合图丢 *D* 漏报</text>
+          </g>
+
+          <g data-kind="component" data-object-id="doc_qa" data-status="changed"
+             data-signature="pdf-4d-audit-only">
+            <rect data-role="bounds" x="176" y="140" width="144" height="88" rx="6" fill="#f4f7fb" stroke="#1a2744" stroke-width="1.2"/>
+            <text x="184" y="158" font-family="'Geist Mono','Consolas',monospace" font-size="9" font-weight="600" fill="#4a6285">Δ doc_qa</text>
+            <text x="184" y="178" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" font-weight="600" fill="#1a2744">PDF 表格体检</text>
+            <text x="184" y="198" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#3d4f72">仅审 PDF 抽样</text>
+            <text x="184" y="216" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#4a6285">未审 OMML/空页</text>
+          </g>
+
+          <!-- Clean gap callout centered between x=88 and x=248 (16px clearance each side) -->
+          <rect x="104" y="280" width="128" height="56" rx="4" fill="none" stroke="#b7c3d4" stroke-width="1" stroke-dasharray="4,4"/>
+          <text x="168" y="302" text-anchor="middle" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#4a6285">无核销闸门</text>
+          <text x="168" y="322" text-anchor="middle" font-family="'Geist Mono','Consolas',monospace" font-size="9" fill="#4a6285">− direct release</text>
+
+          <g data-kind="component" data-object-id="delivery" data-status="unchanged"
+             data-signature="deliverable-bundle">
+            <rect data-role="bounds" x="16" y="392" width="304" height="56" rx="6" fill="#f4f7fb" stroke="#1a2744" stroke-width="1.2"/>
+            <text x="28" y="414" font-family="'Geist Mono','Consolas',monospace" font-size="9" fill="#4a6285">delivery</text>
+            <text x="28" y="434" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="600" fill="#1a2744">工程交付包（DWG / PDF / DOCX）</text>
+          </g>
+        </g>
+
+        <!-- ==================== AFTER SNAPSHOT (v4.1.0) ==================== -->
+        <g data-snapshot="after" data-grid="336 464 4" transform="translate(768 52)">
+          <!-- Relationships -->
+          <path data-kind="relationship" data-object-id="rel_layout_inspect" data-status="unchanged"
+                data-signature="dxf-output" data-from="cad_layout" data-to="cad_inspect"
+                d="M 88 88 L 88 136" fill="none" stroke="#3d4f72" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+          <path data-kind="relationship" data-object-id="rel_struct_inspect" data-status="unchanged"
+                data-signature="spec-and-assertions" data-from="struct_helpers" data-to="cad_inspect"
+                d="M 248 88 L 248 104 Q 248 112 240 112 L 152 112 Q 144 112 144 120 L 144 136"
+                fill="none" stroke="#3d4f72" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+          <!-- New gated paths routed through checklist_gate -->
+          <path data-kind="relationship" data-object-id="rel_inspect_gate" data-status="added"
+                data-signature="deep-audit-to-gate" data-from="cad_inspect" data-to="checklist_gate"
+                d="M 88 228 L 88 268" fill="none" stroke="#1b4f9c" stroke-width="1.8" marker-end="url(#arrow-accent)"/>
+
+          <path data-kind="relationship" data-object-id="rel_doc_gate" data-status="added"
+                data-signature="docx-pdf-audit-to-gate" data-from="doc_qa" data-to="checklist_gate"
+                d="M 248 228 L 248 268" fill="none" stroke="#1b4f9c" stroke-width="1.8" marker-end="url(#arrow-accent)"/>
+
+          <path data-kind="relationship" data-object-id="rel_gate_delivery" data-status="added"
+                data-signature="verified-release" data-from="checklist_gate" data-to="delivery"
+                d="M 168 356 L 168 388" fill="none" stroke="#1b4f9c" stroke-width="1.8" marker-end="url(#arrow-accent)"/>
+
+          <!-- Components (EXACT same coordinates for retained nodes!) -->
+          <g data-kind="component" data-object-id="cad_layout" data-status="changed"
+             data-signature="2d-shelf-packing;merge-dxf-panels-dim-rebuild">
+            <rect data-role="bounds" x="16" y="12" width="144" height="76" rx="6" fill="#f4f7fb" stroke="#1b4f9c" stroke-width="1.4"/>
+            <text x="24" y="30" font-family="'Geist Mono','Consolas',monospace" font-size="9" font-weight="600" fill="#1b4f9c">Δ cad_layout</text>
+            <text x="24" y="50" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" font-weight="600" fill="#1a2744">2D 装箱与合图</text>
+            <text x="24" y="70" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#3d4f72">拆图 + 保 *D* 块</text>
+          </g>
+
+          <g data-kind="component" data-object-id="struct_helpers" data-status="changed"
+             data-signature="truss-16-asserts;bent-bar-per-segment-sync;gb-year">
+            <rect data-role="bounds" x="176" y="12" width="144" height="76" rx="6" fill="#f4f7fb" stroke="#1b4f9c" stroke-width="1.4"/>
+            <text x="184" y="30" font-family="'Geist Mono','Consolas',monospace" font-size="9" font-weight="600" fill="#1b4f9c">Δ struct_helpers</text>
+            <text x="184" y="50" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" font-weight="600" fill="#1a2744">钢混强断言升级</text>
+            <text x="184" y="70" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#3d4f72">16 断言 · 逐段同步</text>
+          </g>
+
+          <g data-kind="component" data-object-id="cad_inspect" data-status="changed"
+             data-signature="recursive-blocks;broken-dim-gate;ttf-1.40;audit-grade">
+            <rect data-role="bounds" x="16" y="140" width="144" height="88" rx="6" fill="#f4f7fb" stroke="#1b4f9c" stroke-width="1.4"/>
+            <text x="24" y="158" font-family="'Geist Mono','Consolas',monospace" font-size="9" font-weight="600" fill="#1b4f9c">Δ cad_inspect</text>
+            <text x="24" y="178" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" font-weight="600" fill="#1a2744">无侵入深度体检</text>
+            <text x="24" y="198" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#3d4f72">递归块 · 空*D*阻断</text>
+            <text x="24" y="216" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#3d4f72">1.40× 出框 · 净距</text>
+          </g>
+
+          <g data-kind="component" data-object-id="doc_qa" data-status="changed"
+             data-signature="docx-omml-shaded-leak-and-pdf-blank-page-dual-audit">
+            <rect data-role="bounds" x="176" y="140" width="144" height="88" rx="6" fill="#f4f7fb" stroke="#1b4f9c" stroke-width="1.4"/>
+            <text x="184" y="158" font-family="'Geist Mono','Consolas',monospace" font-size="9" font-weight="600" fill="#1b4f9c">Δ doc_qa</text>
+            <text x="184" y="178" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" font-weight="600" fill="#1a2744">DOCX / PDF 双审</text>
+            <text x="184" y="198" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#3d4f72">假公式 · 0-OMML</text>
+            <text x="184" y="216" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#3d4f72">灰底 · 路径 · 空页</text>
+          </g>
+
+          <!-- NEW ADDED FOCAL NODE -->
+          <g data-kind="component" data-object-id="checklist_gate" data-status="added"
+             data-signature="verify-checklist;strict-blind-sha256-anti-stamping">
+            <rect data-role="bounds" x="16" y="272" width="304" height="84" rx="6" fill="rgba(27,79,156,0.08)" stroke="#1b4f9c" stroke-width="2"/>
+            <rect x="28" y="282" width="112" height="16" rx="2" fill="#1b4f9c"/>
+            <text x="84" y="293" text-anchor="middle" font-family="'Geist Mono','Consolas',monospace" font-size="9" font-weight="600" fill="#ffffff">+ checklist_gate</text>
+            <text x="28" y="318" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="600" fill="#1a2744">需求逐条核销 + 严格盲审闸门</text>
+            <text x="28" y="338" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#3d4f72">SHA256 溯源 · 防批量刷绿 · 文件锁预检</text>
+          </g>
+
+          <g data-kind="component" data-object-id="delivery" data-status="unchanged"
+             data-signature="deliverable-bundle">
+            <rect data-role="bounds" x="16" y="392" width="304" height="56" rx="6" fill="#f4f7fb" stroke="#1a2744" stroke-width="1.2"/>
+            <text x="28" y="414" font-family="'Geist Mono','Consolas',monospace" font-size="9" fill="#4a6285">delivery</text>
+            <text x="28" y="434" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12.5" font-weight="600" fill="#1a2744">工程交付包（DWG / PDF / DOCX）</text>
+          </g>
+        </g>
+
+        <!-- ==================== CENTER CHANGES LEDGER ==================== -->
+        <g id="ledger">
+          <text data-change="CHANGED" data-target="cad_layout" x="392" y="80" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#1a2744">
+            <tspan font-family="'Geist Mono','Consolas',monospace" font-size="10" font-weight="600" fill="#1b4f9c">CHANGED cad_layout</tspan>
+            <tspan x="392" dy="18" fill="#3d4f72">面积占比 → 2D 货架装箱拆图 + 合图重建 *D*</tspan>
+          </text>
+          <line x1="392" y1="112" x2="728" y2="112" stroke="rgba(26,39,68,0.10)" stroke-width="1"/>
+
+          <text data-change="CHANGED" data-target="struct_helpers" x="392" y="136" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#1a2744">
+            <tspan font-family="'Geist Mono','Consolas',monospace" font-size="10" font-weight="600" fill="#1b4f9c">CHANGED struct_helpers</tspan>
+            <tspan x="392" dy="18" fill="#3d4f72">6 → 16 项钢构断言；弯起筋单源逐段同步</tspan>
+          </text>
+          <line x1="392" y1="168" x2="728" y2="168" stroke="rgba(26,39,68,0.10)" stroke-width="1"/>
+
+          <text data-change="CHANGED" data-target="cad_inspect" x="392" y="192" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#1a2744">
+            <tspan font-family="'Geist Mono','Consolas',monospace" font-size="10" font-weight="600" fill="#1b4f9c">CHANGED cad_inspect</tspan>
+            <tspan x="392" dy="18" fill="#3d4f72">递归块 · 空 *D* 阻断 · TTF 1.40× 出框 · 净距</tspan>
+          </text>
+          <line x1="392" y1="224" x2="728" y2="224" stroke="rgba(26,39,68,0.10)" stroke-width="1"/>
+
+          <text data-change="CHANGED" data-target="doc_qa" x="392" y="248" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#1a2744">
+            <tspan font-family="'Geist Mono','Consolas',monospace" font-size="10" font-weight="600" fill="#1b4f9c">CHANGED doc_qa</tspan>
+            <tspan x="392" dy="18" fill="#3d4f72">新增 audit-docx：假公式、灰底表头与空白页</tspan>
+          </text>
+          <line x1="392" y1="280" x2="728" y2="280" stroke="rgba(26,39,68,0.10)" stroke-width="1"/>
+
+          <text data-change="ADDED" data-target="checklist_gate" x="392" y="304" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#1a2744">
+            <tspan font-family="'Geist Mono','Consolas',monospace" font-size="10" font-weight="600" fill="#1b4f9c">ADDED checklist_gate</tspan>
+            <tspan x="392" dy="18" fill="#3d4f72">需求逐条核销 + SHA256 防过期 + 防批量刷绿</tspan>
+          </text>
+          <line x1="392" y1="336" x2="728" y2="336" stroke="rgba(26,39,68,0.10)" stroke-width="1"/>
+
+          <text data-change="REMOVED" data-target="rel_inspect_direct" x="392" y="360" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#1a2744">
+            <tspan font-family="'Geist Mono','Consolas',monospace" font-size="10" font-weight="600" fill="#4a6285">REMOVED rel_inspect_direct / rel_doc_direct</tspan>
+            <tspan x="392" dy="18" fill="#3d4f72">封闭绕过核销与盲审的直出交付通路</tspan>
+          </text>
+          <line x1="392" y1="392" x2="728" y2="392" stroke="rgba(26,39,68,0.10)" stroke-width="1"/>
+
+          <text data-change="ADDED" data-target="rel_gate_delivery" x="392" y="416" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#1a2744">
+            <tspan font-family="'Geist Mono','Consolas',monospace" font-size="10" font-weight="600" fill="#1b4f9c">ADDED gated_release (3 edges)</tspan>
+            <tspan x="392" dy="18" fill="#3d4f72">双审计汇入核销闸门，FULL_PASS 后放行交付</tspan>
+          </text>
+
+          <!-- Grounded regression test summary callout at bottom of ledger -->
+          <rect x="392" y="456" width="336" height="44" rx="4" fill="#e8eef5" stroke="#b7c3d4" stroke-width="1"/>
+          <text x="404" y="475" font-family="'Geist Mono','Consolas',monospace" font-size="9.5" font-weight="600" fill="#1b4f9c">VERIFIED REGRESSION SUITE</text>
+          <text x="404" y="492" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#3d4f72">新增 tests/ 回归套件：64 项 pytest 全绿 0 告警</text>
+        </g>
+
+        <!-- Legend Footer -->
+        <line x1="16" y1="536" x2="1104" y2="536" stroke="#b7c3d4" stroke-width="1"/>
+        <text x="16" y="564" font-family="'Geist Mono','Consolas',monospace" font-size="10.5" font-weight="600" fill="#1b4f9c">+</text>
+        <text x="30" y="564" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#3d4f72">新增组件 / 路径</text>
+
+        <text x="148" y="564" font-family="'Geist Mono','Consolas',monospace" font-size="10.5" font-weight="600" fill="#1b4f9c">Δ</text>
+        <text x="164" y="564" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#3d4f72">原地增强模块</text>
+
+        <text x="268" y="564" font-family="'Geist Mono','Consolas',monospace" font-size="10.5" font-weight="600" fill="#4a6285">−</text>
+        <text x="284" y="564" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#3d4f72">封闭旧直出路径（虚线）</text>
+
+        <text x="1104" y="564" text-anchor="end" font-family="'Geist','Microsoft YaHei',sans-serif" font-size="12" fill="#4a6285">所有 v4.0 CLI 命令 100% 向后兼容 · 详细契约见 references/qa-gates.md</text>
+      </svg>
+    </div>
+  </div>
+</body>
+</html>

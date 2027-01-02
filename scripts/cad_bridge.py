@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""cad_bridge.py — High-precision deterministic CAD bridge for AutoCAD 2018+ & ezdxf.
+"""cad_bridge.py — High-precision deterministic CAD bridge for AutoCAD 2018+ & ezdxf (v4.1).
 
 Subcommands:
-  new-gb        Create a GB/T standard DXF template (mech or arch/structural layers, CJK typeface metadata, border, title block)
-  inspect       Audit DXF or DWG geometry, DXF integrity, CJK style mapping, fake dimension overrides, near-miss gaps,
-                self-intersections, text/line/circle collisions, engineering lint, skipped-check disclosure, Paper Space
-                viewport scales, and optional ASCII layout helper map
-  batch-inspect Run compact summary inspection across multiple DXF/DWG files with optional full-log dump
-  crop          Export high-DPI vector (DXF/DWG) or raster (PNG/JPG) local detail crops and register visual_review_manifest.json
-  verify-review Validate visual_review_manifest.json delivery gate (blocks unverified or empty-fact sign-offs)
-  convert       Convert DXF <-> DWG using native AutoCAD accoreconsole.exe (2018~2026 auto-detected)
-  plot-pdf      Plot DXF/DWG to true vector PDF via native AutoCAD -PLOT (and optional PNG via pymupdf)
-  run-scr       Execute a .scr (or AutoLISP-calling) script on a DWG/DXF inside accoreconsole.exe
-  render        Render Model or Paper Space layout of DXF/DWG to crisp PNG preview (CleanCJKBackend, optional crop_box)
+  new-gb           Create a GB/T standard DXF template (mech or arch/structural layers, CJK typeface metadata, border, title block)
+  inspect          Deep non-invasive audit of DXF/DWG: recursive INSERT expansion, broken *D* dimension blocks,
+                   TTF 1.40x calibrated text collisions, HATCH/penetration checks, text_out_of_frame, non-Windows fonts,
+                   member clearance gate, engineering lint, audit_grade/blind-spot disclosure, and helper routing hints
+  batch-inspect    Run compact summary inspection across multiple DXF/DWG files with optional full-log dump
+  crop             Export vector (DXF/DWG), raster (PNG/JPG), or DXF-mapped official PNG/PDF (--source-image/--source-pdf)
+                   crops with SHA-256 binding, cropped_text_warning, and visual_review_manifest.json registration
+  verify-review    Validate visual_review_manifest.json (with optional --checklist and --strict-blind anti-whitewash gate)
+  verify-checklist Validate v4.1 deliverable_checklist.json evidence, waiver, and scale-deviation gates
+  sheet-budget     Pre-check physical sheet capacity (area + 2D shelf packing) and split-sheet recommendation
+  convert          Convert DXF <-> DWG using native AutoCAD accoreconsole.exe with TARGET_LOCKED pre-check
+  plot-pdf         Plot DXF/DWG to true vector PDF via native AutoCAD -PLOT (and optional PNG via pymupdf)
+  run-scr          Execute a .scr (or AutoLISP-calling) script on a DWG/DXF inside accoreconsole.exe
+  render           Render Model or Paper Space layout of DXF/DWG to crisp PNG preview (CleanCJKBackend, optional crop_box)
 """
 
 from __future__ import annotations
@@ -20,12 +23,14 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import glob
+import hashlib
 import json
 import math
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
@@ -35,13 +40,31 @@ import ezdxf
 from ezdxf import units
 from ezdxf.addons.drawing import Frontend, RenderContext
 from ezdxf.addons.drawing.matplotlib import MatplotlibBackend, to_matplotlib_path
+from ezdxf.path import make_path
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib import font_manager
 from matplotlib.patches import PathPatch
-from shapely.geometry import LineString, Point, box as shapely_box
+from shapely.geometry import LineString, Point, Polygon, box as shapely_box
 from shapely.strtree import STRtree
+
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from checklist_guard import check_checklist, verify_visual_manifest
+from dxf_deep_audit import (
+    approx_text_box_calibrated,
+    build_style_font_map,
+    check_broken_dimension_blocks,
+    check_hatch_and_penetration,
+    check_non_windows_fonts,
+    check_text_out_of_frame,
+    detect_inner_frame_bbox,
+    iter_expanded_entities,
+    scan_engineering_lint_v41,
+)
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = KIT_ROOT / "env_config.json"
@@ -268,6 +291,73 @@ def _run_accore_script(input_file: Path, script_text: str, *, accore: Path, time
         }
 
 
+def _is_windows_target_locked(path: Path) -> bool:
+    """Return True when an existing Windows file cannot be opened exclusively (sharing/lock violation)."""
+    if os.name != "nt" or not path.exists():
+        return False
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    kernel32.CreateFileW.argtypes = [
+        ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+    ]
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    GENERIC_READ_WRITE = 0x80000000 | 0x40000000
+    OPEN_EXISTING = 3
+    FILE_ATTRIBUTE_NORMAL = 0x80
+    INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+    handle = kernel32.CreateFileW(
+        str(path), GENERIC_READ_WRITE, 0, None, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None,
+    )
+    if handle == INVALID_HANDLE_VALUE:
+        err = ctypes.get_last_error()
+        return err in (32, 33)
+    kernel32.CloseHandle(ctypes.c_void_p(handle))
+    return False
+
+
+def _old_variants_for_target(out_path: Path) -> list[dict[str, Any]]:
+    """List older/alternate outputs sitting next to the target (same stem prefix + suffix)."""
+    variants: list[dict[str, Any]] = []
+    parent = out_path.parent
+    if not parent.is_dir():
+        return variants
+    stem = out_path.stem
+    suffix = out_path.suffix.lower()
+    for f in parent.iterdir():
+        try:
+            if not f.is_file() or f.name == out_path.name:
+                continue
+            if f.suffix.lower() != suffix or not f.name.startswith(stem):
+                continue
+            rest = f.name[len(stem):]
+            if not rest or rest[0] not in "_- .(（vV":
+                continue
+            st = f.stat()
+            variants.append({
+                "path": str(f.resolve()),
+                "size_bytes": int(st.st_size),
+                "modified": datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat(),
+            })
+        except OSError:
+            continue
+    variants.sort(key=lambda v: v["modified"], reverse=True)
+    return variants
+
+
+def _target_locked_result(out_path: Path) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "error_code": "TARGET_LOCKED",
+        "error": f"目标文件被占用（TARGET_LOCKED）：{out_path}；请先关闭占用它的程序或改用其他输出名。",
+        "target": str(out_path),
+        "old_variants": _old_variants_for_target(out_path),
+        "hint": "请在 AutoCAD 或文件预览程序中关闭该文件后重试；本次未删除、未覆盖被占用的目标文件。建议将历史版本移入独立归档目录以防误发。",
+    }
+
+
 def _convert_file(in_path: Path, out_path: Path, *, version: str = "2018", accore: Path | None = None) -> dict[str, Any]:
     in_path = in_path.resolve()
     out_path = out_path.resolve()
@@ -275,7 +365,14 @@ def _convert_file(in_path: Path, out_path: Path, *, version: str = "2018", accor
         raise FileNotFoundError(f"Input file not found: {in_path}")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     if out_path.exists():
-        out_path.unlink()
+        if _is_windows_target_locked(out_path):
+            return _target_locked_result(out_path)
+        try:
+            out_path.unlink()
+        except PermissionError:
+            if _is_windows_target_locked(out_path):
+                return _target_locked_result(out_path)
+            raise
 
     accore_bin = _find_accore(str(accore) if accore else None)
     ext = out_path.suffix.lower()
@@ -475,54 +572,12 @@ def _round_pt(pt: tuple[float, float], prec: int = 4) -> tuple[float, float]:
     return (round(float(pt[0]), prec), round(float(pt[1]), prec))
 
 
-def _approx_text_box(entity: Any) -> tuple[float, float, float, float] | None:
-    """Lightweight axis-aligned bounding box estimator for TEXT/MTEXT collision screening."""
-    try:
-        dt = entity.dxftype()
-        if dt == "TEXT":
-            txt = entity.dxf.text or ""
-            h = float(entity.dxf.height)
-            ins = entity.dxf.get("align_point", entity.dxf.insert) if entity.dxf.halign or entity.dxf.valign else entity.dxf.insert
-            x, y = float(ins.x), float(ins.y)
-            rot = float(entity.dxf.get("rotation", 0.0))
-            if abs(rot % 180.0) > 5.0:
-                return None
-            # Estimate rendered width: CJK char ≈ 1.0*h, ASCII ≈ 0.58*h
-            w = sum(1.0 if ord(ch) > 127 else 0.58 for ch in txt) * h * float(entity.dxf.get("width", 1.0))
-            if w <= 0 or h <= 0:
-                return None
-            ha = int(entity.dxf.get("halign", 0))
-            va = int(entity.dxf.get("valign", 0))
-            x0 = x - w / 2 if ha in (1, 4) else (x - w if ha == 2 else x)
-            y0 = y - h / 2 if va == 2 or ha == 4 else (y - h if va == 3 else y)
-            return (x0, y0, x0 + w, y0 + h)
-        elif dt == "MTEXT":
-            txt = entity.plain_text() or ""
-            if not txt.strip():
-                return None
-            lines = txt.splitlines()
-            h = float(entity.dxf.char_height)
-            max_line_w = max(sum(1.0 if ord(ch) > 127 else 0.58 for ch in ln) for ln in lines) * h
-            total_h = max(h, len(lines) * h * 1.45)
-            ins = entity.dxf.insert
-            x, y = float(ins.x), float(ins.y)
-            ap = int(entity.dxf.get("attachment_point", 1))
-            if ap in (1, 4, 7):
-                x0 = x
-            elif ap in (2, 5, 8):
-                x0 = x - max_line_w / 2
-            else:
-                x0 = x - max_line_w
-            if ap in (1, 2, 3):
-                y0 = y - total_h
-            elif ap in (4, 5, 6):
-                y0 = y - total_h / 2
-            else:
-                y0 = y
-            return (x0, y0, x0 + max_line_w, y0 + total_h)
-    except Exception:
-        return None
-    return None
+def _approx_text_box(
+    entity: Any,
+    style_font_map: dict[str, dict[str, Any]] | None = None,
+) -> tuple[float, float, float, float] | None:
+    """Calibrated axis-aligned bounding box estimator for TEXT/MTEXT/ATTRIB (TTF 1.40x / SHX 1.05x)."""
+    return approx_text_box_calibrated(entity, style_font_map)
 
 
 def _box_overlap(a: tuple[float, float, float, float], b: tuple[float, float, float, float], pad: float = 0.0) -> bool:
@@ -533,6 +588,12 @@ MAX_ENDPOINTS = 6000
 MAX_TEXT_BOXES = 3000
 MAX_COLLISION_LINES = 20000
 MAX_COLLISION_CIRCLES = 5000
+
+MEMBER_LAYER_KEYWORDS = (
+    "结构轮廓", "构件轮廓", "构件边线", "构件外轮廓",
+    "梁轮廓", "柱轮廓", "钢构件", "混凝土构件",
+)
+MEMBER_CLEARANCE_THRESHOLD_MM = 15.0
 
 _LINT_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
     ("code_identifier", re.compile(r"\b(?:Mr_neg|Mr_pos|M_env|w_max)\b"), "代码变量名漏入图面，请改用国标工程符号（如 Mr / 弯矩包络 M / ωmax）"),
@@ -589,6 +650,31 @@ def _is_bubble_label(
     return dist <= r * 0.48 and tw <= r * 2.25 and th <= r * 2.25
 
 
+def _recommend_helpers_for_drawing(
+    layer_counts: Counter[str],
+    text_boxes: list[tuple[str, str, tuple[float, float, float, float]]],
+    *,
+    has_layout_issues: bool,
+    has_broken_dims: bool,
+) -> list[str]:
+    """Scene-aware routing hints reminding callers which specialized helper scripts apply."""
+    blob = " ".join(layer_counts.keys()) + " " + " ".join(t for _, t, _ in text_boxes[:200])
+    low = blob.lower()
+    hints: list[str] = []
+    if any(k in blob for k in ("屋架", "角钢", "节点板", "焊缝", "加劲肋", "弦杆", "腹杆")) or any(
+        k in low for k in ("q235", "q345", "q355", "gusset", "truss", "weld")
+    ):
+        hints.append("steel_truss_helper.py + gb50017_helper.py (钢屋架/钢结构节点构造硬断言与 GB 50017-2017 验算)")
+    if any(k in blob for k in ("主筋", "箍筋", "弯起", "纵筋", "配筋", "楼盖", "次梁", "主梁")) or any(
+        k in low for k in ("hrb400", "hpb300", "c30", "c35", "rebar")
+    ):
+        hints.append("gb50010_helper.py (混凝土配筋/弯起筋单源逐段同步与 GB 50010-2010(2015) 验算)")
+    if has_layout_issues or has_broken_dims:
+        hints.append("cad_layout_helper.py (CollisionAvoidPlacer 避让 / check_sheet_capacity 2D装箱 / ensure_dimension_geometry 修复 *D* 标注块)")
+    hints.append("doc_table_qa.py + docx_math_helper.py (若交付 Word/PDF 计算说明书，必须执行 audit-docx + PDF 空白页/OMML 体检)")
+    return hints
+
+
 def inspect_drawing(
     in_path: Path,
     accore: Path | None = None,
@@ -598,6 +684,8 @@ def inspect_drawing(
     skip_text_overlap: bool = False,
     include_ascii_map: bool = False,
     summary_only: bool = False,
+    scale: float | None = None,
+    member_outlines: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     in_path = in_path.resolve()
     if not in_path.is_file():
@@ -619,9 +707,21 @@ def inspect_drawing(
         if converted_tmp and converted_tmp.exists():
             converted_tmp.unlink(missing_ok=True)
 
+    # Must check broken *D* dimension blocks BEFORE doc.audit(), because ezdxf's
+    # auditor silently deletes DIMENSION entities with missing geometry blocks as a "fix".
+    dim_audit = check_broken_dimension_blocks(doc)
+    broken_dimension_blocks: list[dict[str, Any]] = dim_audit["broken_dimension_blocks"]
+    dim_text_boxes = dim_audit["dim_text_boxes"]
+
     auditor = doc.audit()
     msp = doc.modelspace()
+    style_font_map = build_style_font_map(doc)
+    insert_count = sum(1 for e in msp if e.dxftype() == "INSERT")
+    expanded_entities = iter_expanded_entities(msp)
+
     entity_counts: Counter[str] = Counter()
+    if insert_count > 0:
+        entity_counts["INSERT"] = insert_count
     layer_counts: Counter[str] = Counter()
     zero_len: list[dict[str, Any]] = []
     seen_lines: dict[Any, str] = {}
@@ -635,10 +735,31 @@ def inspect_drawing(
     text_boxes: list[tuple[str, str, tuple[float, float, float, float]]] = []
     collision_lines: list[tuple[str, str, LineString]] = []
     collision_circles: list[tuple[str, str, float, float, float]] = []
+    member_candidates: list[tuple[str, str, Polygon]] = []
     skipped_checks: list[dict[str, Any]] = []
     blind_spot_notices: list[str] = []
     min_x, min_y = math.inf, math.inf
     max_x, max_y = -math.inf, -math.inf
+
+    if member_outlines:
+        for idx_mo, mo in enumerate(member_outlines):
+            if not isinstance(mo, dict):
+                continue
+            pts_mo = mo.get("polygon") or mo.get("pts") or []
+            if len(pts_mo) < 3:
+                continue
+            try:
+                poly_mo = Polygon([(float(p[0]), float(p[1])) for p in pts_mo])
+                if not poly_mo.is_valid:
+                    poly_mo = poly_mo.buffer(0)
+                if not poly_mo.is_empty and poly_mo.area > 1e-9:
+                    member_candidates.append((
+                        str(mo.get("handle") or mo.get("name") or f"meta_{idx_mo + 1}"),
+                        str(mo.get("layer") or "结构轮廓_meta"),
+                        poly_mo,
+                    ))
+            except Exception:
+                continue
 
     def expand_pt(x: float, y: float) -> None:
         nonlocal min_x, min_y, max_x, max_y
@@ -648,9 +769,9 @@ def inspect_drawing(
             max_x = max(max_x, x)
             max_y = max(max_y, y)
 
-    for e in msp:
+    for e, _src in expanded_entities:
         dxftype = e.dxftype()
-        handle = e.dxf.handle
+        handle = str(getattr(e.dxf, "handle", ""))
         entity_counts[dxftype] += 1
         layer = e.dxf.layer if e.dxf.hasattr("layer") else "0"
         layer_counts[layer] += 1
@@ -676,37 +797,59 @@ def inspect_drawing(
             if layer not in ("中心线", "轴线", "尺寸标注", "剖面线", "剖面填充"):
                 endpoints.append((s[0], s[1], handle, layer))
                 endpoints.append((t[0], t[1], handle, layer))
-            if layer not in ("图框标题栏", "剖面线", "剖面填充", "视口_不打印"):
+            if layer not in ("剖面线", "剖面填充", "视口_不打印"):
                 collision_lines.append((handle, layer, LineString([s, t])))
 
         elif dxftype == "LWPOLYLINE":
             raw_pts = list(e.get_points("xyseb"))
             pts = [(float(p[0]), float(p[1])) for p in raw_pts]
+            has_bulge = any(abs(float(p[4])) > 1e-9 for p in raw_pts)
             for px, py in pts:
                 expand_pt(px, py)
             if len(pts) >= 3 and not e.closed:
                 gap = math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1])
                 if gap <= 0.05:
                     unclosed_near.append({"handle": handle, "layer": layer, "gap_mm": round(gap, 5), "start": list(_round_pt(pts[0]))})
-            if len(pts) >= 2 and not any(abs(p[4]) > 1e-9 for p in raw_pts):
-                check_pts = pts + ([pts[0]] if e.closed else [])
-                # Drop consecutive duplicate vertices before checking simplicity
-                cleaned = [check_pts[0]]
-                for p in check_pts[1:]:
-                    if math.hypot(p[0] - cleaned[-1][0], p[1] - cleaned[-1][1]) > 1e-6:
-                        cleaned.append(p)
-                if len(cleaned) >= 4:
-                    if not LineString(cleaned).is_simple:
+            if len(pts) >= 2:
+                if not has_bulge:
+                    check_pts = pts + ([pts[0]] if e.closed else [])
+                    cleaned = [check_pts[0]]
+                    for p in check_pts[1:]:
+                        if math.hypot(p[0] - cleaned[-1][0], p[1] - cleaned[-1][1]) > 1e-6:
+                            cleaned.append(p)
+                    if len(cleaned) >= 4 and not LineString(cleaned).is_simple:
                         self_intersections.append({"handle": handle, "layer": layer})
-                if len(cleaned) >= 2 and layer not in ("图框标题栏", "剖面线", "剖面填充", "视口_不打印"):
-                    collision_lines.append((handle, layer, LineString(cleaned)))
+                    if len(cleaned) >= 2 and layer not in ("剖面线", "剖面填充", "视口_不打印"):
+                        collision_lines.append((handle, layer, LineString(cleaned)))
+                    flat_pts = cleaned
+                else:
+                    try:
+                        pth = make_path(e)
+                        flat_pts = [(float(v.x), float(v.y)) for v in pth.flattening(distance=0.05)]
+                        if len(flat_pts) >= 2 and layer not in ("剖面线", "剖面填充", "视口_不打印"):
+                            collision_lines.append((handle, layer, LineString(flat_pts)))
+                    except Exception:
+                        flat_pts = []
+                if (
+                    e.closed
+                    and len(flat_pts) >= 4
+                    and any(k in layer for k in MEMBER_LAYER_KEYWORDS)
+                ):
+                    try:
+                        poly = Polygon(flat_pts)
+                        if not poly.is_valid:
+                            poly = poly.buffer(0)
+                        if not poly.is_empty and poly.area > 1e-9:
+                            member_candidates.append((handle, layer, poly))
+                    except Exception:
+                        pass
 
         elif dxftype in ("CIRCLE", "ARC"):
             cx, cy = float(e.dxf.center.x), float(e.dxf.center.y)
             r = float(e.dxf.radius)
             expand_pt(cx - r, cy - r)
             expand_pt(cx + r, cy + r)
-            if r > 1e-6 and layer not in ("图框标题栏", "剖面线", "剖面填充", "视口_不打印"):
+            if r > 1e-6 and layer not in ("剖面线", "剖面填充", "视口_不打印"):
                 if dxftype == "CIRCLE":
                     collision_circles.append((handle, layer, cx, cy, r))
                 else:
@@ -750,15 +893,17 @@ def inspect_drawing(
             except Exception as exc:
                 formatted_dim_overrides.append({"handle": handle, "error": str(exc)})
 
-        elif dxftype in ("TEXT", "MTEXT"):
+        elif dxftype in ("TEXT", "MTEXT", "ATTRIB"):
             try:
                 ins = e.dxf.insert
                 expand_pt(float(ins.x), float(ins.y))
             except Exception:
                 pass
             if not skip_text_overlap:
-                tb = _approx_text_box(e)
+                tb = approx_text_box_calibrated(e, style_font_map)
                 if tb is not None:
+                    expand_pt(tb[0], tb[1])
+                    expand_pt(tb[2], tb[3])
                     txt_val = e.plain_text() if dxftype == "MTEXT" else (e.dxf.text or "")
                     if txt_val.strip():
                         text_boxes.append((handle, txt_val.strip()[:24], tb))
@@ -846,8 +991,10 @@ def inspect_drawing(
             if len(text_overlaps) >= 30:
                 break
 
-    # STRtree text-vs-line collision screening
+    # STRtree text-vs-line collision screening (v4.1 calibrated hard hits + near hits)
     text_line_collisions: list[dict[str, Any]] = []
+    text_line_near_hits: list[dict[str, Any]] = []
+    line_tree: STRtree | None = None
     if skip_text_overlap:
         skipped_checks.append({"check": "text_line_collisions", "reason": "skipped_by_flag"})
     elif len(collision_lines) > MAX_COLLISION_LINES:
@@ -866,19 +1013,21 @@ def inspect_drawing(
         })
     elif text_boxes and collision_lines:
         line_geoms = [ln for _, _, ln in collision_lines]
-        tree = STRtree(line_geoms)
+        line_tree = STRtree(line_geoms)
+        hard_pairs: set[tuple[str, str]] = set()
         for h_txt, txt_val, (x0, y0, x1, y1) in text_boxes:
             tb_h = max(y1 - y0, 0.1)
-            shrink = tb_h * 0.10
+            shrink = tb_h * 0.03
             if (x1 - x0) <= 2 * shrink or (y1 - y0) <= 2 * shrink:
                 core = shapely_box(x0, y0, x1, y1)
             else:
                 core = shapely_box(x0 + shrink, y0 + shrink, x1 - shrink, y1 - shrink)
-            hit_idxs = tree.query(core, predicate="intersects")
+            hit_idxs = line_tree.query(core, predicate="intersects")
             for idx in hit_idxs:
                 hl, lyr, ln = collision_lines[int(idx)]
                 inter = core.intersection(ln)
-                if not inter.is_empty and getattr(inter, "length", 0.0) > tb_h * 0.18:
+                if not inter.is_empty and getattr(inter, "length", 0.0) > tb_h * 0.10:
+                    hard_pairs.add((h_txt, hl))
                     text_line_collisions.append({
                         "text_handle": h_txt,
                         "text": txt_val,
@@ -888,7 +1037,26 @@ def inspect_drawing(
                     })
                     if len(text_line_collisions) >= 40:
                         break
-            if len(text_line_collisions) >= 40:
+            if len(text_line_near_hits) < 40:
+                near_margin = tb_h * 0.15
+                raw_box = shapely_box(x0, y0, x1, y1)
+                q_box = shapely_box(x0 - near_margin, y0 - near_margin, x1 + near_margin, y1 + near_margin)
+                for idx in line_tree.query(q_box, predicate="intersects"):
+                    hl, lyr, ln = collision_lines[int(idx)]
+                    if (h_txt, hl) in hard_pairs:
+                        continue
+                    d_line = float(raw_box.distance(ln))
+                    if d_line < near_margin:
+                        text_line_near_hits.append({
+                            "text_handle": h_txt,
+                            "text": txt_val,
+                            "line_handle": hl,
+                            "line_layer": lyr,
+                            "distance_mm": round(d_line, 3),
+                        })
+                        if len(text_line_near_hits) >= 40:
+                            break
+            if len(text_line_collisions) >= 40 and len(text_line_near_hits) >= 40:
                 break
 
     # STRtree text-vs-circle collision screening (catches titles overlapping axis/detail bubbles)
@@ -910,7 +1078,7 @@ def inspect_drawing(
             "limit": MAX_TEXT_BOXES,
         })
     elif text_boxes and collision_circles:
-        circ_disks = [Point(cx, cy).buffer(r, resolution=16) for _, _, cx, cy, r in collision_circles]
+        circ_disks = [Point(cx, cy).buffer(r, quad_segs=16) for _, _, cx, cy, r in collision_circles]
         circ_tree = STRtree(circ_disks)
         for h_txt, txt_val, tb in text_boxes:
             x0, y0, x1, y1 = tb
@@ -955,10 +1123,104 @@ def inspect_drawing(
             if len(text_circle_collisions) >= 40:
                 break
 
+    # Deep v4.1 audits: *D* dimension text collisions,
+    # non-Windows fonts, text_out_of_frame, HATCH exclusion & steel-concrete penetration
+    dimension_text_collisions: list[dict[str, Any]] = []
+    if dim_text_boxes and collision_lines and not skip_text_overlap and len(collision_lines) <= MAX_COLLISION_LINES:
+        if line_tree is None:
+            line_tree = STRtree([ln for _, _, ln in collision_lines])
+        for h_dim, txt_val, (x0, y0, x1, y1) in dim_text_boxes:
+            tb_h = max(y1 - y0, 0.1)
+            shrink = tb_h * 0.05
+            core = (
+                shapely_box(x0, y0, x1, y1)
+                if (x1 - x0) <= 2 * shrink or (y1 - y0) <= 2 * shrink
+                else shapely_box(x0 + shrink, y0 + shrink, x1 - shrink, y1 - shrink)
+            )
+            for idx in line_tree.query(core, predicate="intersects"):
+                hl, lyr, ln = collision_lines[int(idx)]
+                inter = core.intersection(ln)
+                if not inter.is_empty and getattr(inter, "length", 0.0) > tb_h * 0.15:
+                    dimension_text_collisions.append({
+                        "dim_handle": h_dim,
+                        "text": txt_val,
+                        "line_handle": hl,
+                        "line_layer": lyr,
+                        "overlap_len": round(float(inter.length), 2),
+                    })
+                    if len(dimension_text_collisions) >= 30:
+                        break
+            if len(dimension_text_collisions) >= 30:
+                break
+
+    non_windows_fonts = check_non_windows_fonts(doc)
+    frame_bbox = detect_inner_frame_bbox(doc, expanded_entities)
+    text_out_of_frame = check_text_out_of_frame(text_boxes, frame_bbox) if not skip_text_overlap else []
+
+    sheet_area = ((max_x - min_x) * (max_y - min_y)) if (math.isfinite(min_x) and max_x > min_x and max_y > min_y) else 0.0
+    hatch_audit = check_hatch_and_penetration(expanded_entities, text_boxes, collision_lines, sheet_area)
+    text_hatch_collisions = hatch_audit["text_hatch_collisions"]
+    steel_concrete_penetrations = hatch_audit["steel_concrete_penetrations"]
+
+    # Merge legacy engineering lint + v4.1 expanded lint without duplicating identical hits
     engineering_lint = _scan_engineering_lint(doc)
+    seen_lint = {(str(item.get("handle", "")), str(item.get("matched", ""))) for item in engineering_lint}
+    for v41_item in scan_engineering_lint_v41(doc, expanded_entities, style_font_map):
+        norm_rule = str(v41_item.get("kind", "v41_lint"))
+        norm_match = str(v41_item.get("match", v41_item.get("category", "")))
+        norm_hdl = str(v41_item.get("handle", v41_item.get("text_handle", "")))
+        key_l = (norm_hdl, norm_match)
+        if key_l in seen_lint and norm_match:
+            continue
+        seen_lint.add(key_l)
+        merged_item = dict(v41_item)
+        merged_item.setdefault("rule", norm_rule)
+        merged_item.setdefault("matched", norm_match)
+        engineering_lint.append(merged_item)
+
+    # Structural member clearance gate (v4.1, with optional --scale denominator conversion)
+    effective_clearance_threshold = (
+        round(MEMBER_CLEARANCE_THRESHOLD_MM / float(scale), 4)
+        if (scale is not None and float(scale) > 0)
+        else MEMBER_CLEARANCE_THRESHOLD_MM
+    )
+    member_clearance_violations: list[dict[str, Any]] = []
+    member_clearance_checked = len(member_candidates) >= 2
+    if member_clearance_checked:
+        by_layer: dict[str, list[tuple[str, Polygon]]] = {}
+        for h_m, lyr_m, poly_m in member_candidates:
+            by_layer.setdefault(lyr_m, []).append((h_m, poly_m))
+        for lyr_m, items in by_layer.items():
+            if len(items) < 2:
+                continue
+            geoms = [p for _, p in items]
+            mtree = STRtree(geoms)
+            for i, (ha, pa) in enumerate(items):
+                try:
+                    near_idx = mtree.query(pa, predicate="dwithin", distance=effective_clearance_threshold)
+                except Exception:
+                    near_idx = [j for j in range(i + 1, len(items)) if pa.distance(items[j][1]) < effective_clearance_threshold]
+                for j in near_idx:
+                    j = int(j)
+                    if j <= i:
+                        continue
+                    hb, pb = items[j]
+                    dist = float(pa.distance(pb))
+                    if dist < effective_clearance_threshold:
+                        member_clearance_violations.append({
+                            "clearance_mm": round(dist, 3),
+                            "threshold_mm": effective_clearance_threshold,
+                            "layer_a": lyr_m,
+                            "layer_b": lyr_m,
+                            "handle_a": ha,
+                            "handle_b": hb,
+                            "overlap": bool(dist <= 1e-9),
+                        })
+        member_clearance_violations.sort(key=lambda v: (v["clearance_mm"], v["handle_a"], v["handle_b"]))
+    member_clearance_ok: bool | None = (len(member_clearance_violations) == 0) if member_clearance_checked else None
 
     # Explicit blind-spot disclosure so callers never mistake no-op checks for verified pass
-    dim_count = int(entity_counts.get("DIMENSION", 0))
+    dim_count = max(int(entity_counts.get("DIMENSION", 0)), int(dim_audit.get("total_dimensions", 0)))
     if dim_count == 0:
         blind_spot_notices.append(
             "Native DIMENSION entity count is 0 (likely self-drawn LINE+TEXT dimensions); "
@@ -967,6 +1229,13 @@ def inspect_drawing(
     if skipped_checks:
         names = ", ".join(s["check"] for s in skipped_checks)
         blind_spot_notices.append(f"Skipped checks due to limits or flags: {names}.")
+    if not member_clearance_checked:
+        blind_spot_notices.append(
+            "未执行构件净距核验：未识别到两个及以上同层闭合构件轮廓"
+            "（结构轮廓_粗/结构轮廓_中 等图层）；member_clearance_ok 为 null，不代表净距合格。"
+        )
+    if frame_bbox is None:
+        blind_spot_notices.append("未识别到闭合内图框，text_out_of_frame 未执行。")
 
     # Paper Space viewport scale report (critical for multi-scale A3 sheets: 1:600/1:100/1:50/1:20/1:10/1:5)
     viewport_scales: list[dict[str, Any]] = []
@@ -1004,6 +1273,24 @@ def inspect_drawing(
         }
 
     units_code = int(doc.header.get("$INSUNITS", 0))
+    drawing_clean = (
+        len(zero_len) == 0
+        and len(dup_lines) == 0
+        and len(unclosed_near) == 0
+        and len(self_intersections) == 0
+        and len(auditor.errors) == 0
+        and len(text_out_of_frame) == 0
+        and len(text_line_collisions) == 0
+        and len(text_circle_collisions) == 0
+        and len(text_overlaps) == 0
+        and len(non_windows_fonts) == 0
+    )
+    structure_clean = (
+        len(dim_override_mismatches) == 0
+        and len(broken_dimension_blocks) == 0
+        and (member_clearance_ok is not False)
+        and len(steel_concrete_penetrations) == 0
+    )
     all_clean = (
         len(zero_len) == 0
         and len(dup_lines) == 0
@@ -1011,15 +1298,44 @@ def inspect_drawing(
         and len(self_intersections) == 0
         and len(dim_override_mismatches) == 0
         and len(auditor.errors) == 0
+        and (member_clearance_ok is not False)
+        and len(broken_dimension_blocks) == 0
+        and len(text_out_of_frame) == 0
+        and len(text_line_collisions) == 0
+        and len(text_circle_collisions) == 0
+        and len(steel_concrete_penetrations) == 0
     )
+    has_blind_spots = (
+        dim_count == 0
+        or not member_clearance_checked
+        or len(skipped_checks) > 0
+    )
+    if not all_clean:
+        audit_grade = "FAIL"
+        verified_complete = False
+    elif has_blind_spots:
+        audit_grade = "PARTIAL_PASS_WITH_BLIND_SPOTS"
+        verified_complete = False
+    else:
+        audit_grade = "FULL_PASS"
+        verified_complete = True
+
     warnings_count = (
         len(near_miss_gaps)
         + len(text_overlaps)
         + len(text_line_collisions)
+        + len(text_line_near_hits)
         + len(text_circle_collisions)
+        + len(dimension_text_collisions)
+        + len(text_out_of_frame)
+        + len(non_windows_fonts)
+        + len(text_hatch_collisions)
+        + len(steel_concrete_penetrations)
+        + len(broken_dimension_blocks)
         + len(text_issues)
         + len(engineering_lint)
         + len(auditor.fixes)
+        + len(member_clearance_violations)
     )
 
     check_stats = {
@@ -1028,7 +1344,24 @@ def inspect_drawing(
         "circle_count": len(collision_circles),
         "endpoint_count": len(endpoints),
         "dimension_count": dim_count,
+        "expanded_insert_blocks": insert_count,
     }
+    checked_scope = {
+        "expanded_insert_blocks": insert_count,
+        "dimension_checked": dim_count > 0,
+        "broken_dimension_blocks_checked": True,
+        "member_clearance_checked": member_clearance_checked,
+        "member_clearance_threshold_mm": effective_clearance_threshold,
+        "frame_bounds_checked": frame_bbox is not None,
+        "hatch_checked": True,
+        "text_collision_checked": not skip_text_overlap and not any(s["check"] == "text_line_collisions" for s in skipped_checks),
+    }
+    recommended_helpers = _recommend_helpers_for_drawing(
+        layer_counts,
+        text_boxes,
+        has_layout_issues=bool(text_line_collisions or text_out_of_frame or text_overlaps),
+        has_broken_dims=bool(broken_dimension_blocks),
+    )
 
     result_dict: dict[str, Any] = {
         "ok": True,
@@ -1040,8 +1373,21 @@ def inspect_drawing(
         "entity_counts": dict(entity_counts.most_common()),
         "layer_counts": dict(layer_counts.most_common()),
         "check_stats": check_stats,
+        "dimension_count": dim_count,
+        "text_count": check_stats["text_count"],
+        "line_count": check_stats["line_count"],
+        "circle_count": check_stats["circle_count"],
+        "member_clearance_violations": member_clearance_violations,
+        "member_clearance_ok": member_clearance_ok,
+        "member_clearance_checked": member_clearance_checked,
+        "drawing_clean": drawing_clean,
+        "structure_clean": structure_clean,
+        "audit_grade": audit_grade,
+        "verified_complete": verified_complete,
+        "checked_scope": checked_scope,
         "skipped_checks": skipped_checks,
         "blind_spot_notices": blind_spot_notices,
+        "recommended_helpers": recommended_helpers,
         "text_styles": styles,
         "viewport_scales": viewport_scales,
         "bbox": bbox,
@@ -1051,16 +1397,36 @@ def inspect_drawing(
             "unclosed_near_polylines": len(unclosed_near),
             "self_intersections": len(self_intersections),
             "dimension_override_mismatches": len(dim_override_mismatches),
+            "broken_dimension_blocks": len(broken_dimension_blocks),
+            "dimension_text_collisions": len(dimension_text_collisions),
             "dxf_audit_errors": len(auditor.errors),
             "dxf_audit_fixes": len(auditor.fixes),
             "near_miss_gaps": len(near_miss_gaps),
             "text_overlaps": len(text_overlaps),
             "text_line_collisions": len(text_line_collisions),
+            "text_line_near_hits": len(text_line_near_hits),
             "text_circle_collisions": len(text_circle_collisions),
+            "text_out_of_frame": len(text_out_of_frame),
+            "non_windows_fonts": len(non_windows_fonts),
+            "text_hatch_collisions": len(text_hatch_collisions),
+            "steel_concrete_penetrations": len(steel_concrete_penetrations),
             "text_issues": len(text_issues),
             "engineering_lint": len(engineering_lint),
+            "member_clearance_checked": member_clearance_checked,
+            "member_clearance_threshold_mm": effective_clearance_threshold,
+            "member_clearance_violations": member_clearance_violations,
+            "member_clearance_ok": member_clearance_ok,
+            "blind_spot_notices": blind_spot_notices,
+            "dimension_count": dim_count,
+            "text_count": check_stats["text_count"],
+            "line_count": check_stats["line_count"],
+            "circle_count": check_stats["circle_count"],
             "skipped_checks": len(skipped_checks),
+            "drawing_clean": drawing_clean,
+            "structure_clean": structure_clean,
             "all_clean": all_clean,
+            "audit_grade": audit_grade,
+            "verified_complete": verified_complete,
             "warnings_count": warnings_count,
         },
         "issues": {
@@ -1069,15 +1435,23 @@ def inspect_drawing(
             "unclosed_near_polylines": unclosed_near[:10],
             "self_intersections": self_intersections[:10],
             "dimension_override_mismatches": dim_override_mismatches[:10],
+            "broken_dimension_blocks": broken_dimension_blocks[:15],
+            "dimension_text_collisions": dimension_text_collisions[:20],
             "formatted_dim_overrides": formatted_dim_overrides[:10],
             "dxf_audit_errors": [str(x) for x in auditor.errors[:10]],
             "dxf_audit_fixes": [str(x) for x in auditor.fixes[:10]],
             "near_miss_gaps": near_miss_gaps[:15],
             "text_overlaps": text_overlaps[:15],
             "text_line_collisions": text_line_collisions[:20],
+            "text_line_near_hits": text_line_near_hits[:20],
             "text_circle_collisions": text_circle_collisions[:20],
+            "text_out_of_frame": text_out_of_frame[:20],
+            "non_windows_fonts": non_windows_fonts[:15],
+            "text_hatch_collisions": text_hatch_collisions[:20],
+            "steel_concrete_penetrations": steel_concrete_penetrations[:20],
             "text_issues": text_issues[:15],
-            "engineering_lint": engineering_lint[:20],
+            "engineering_lint": engineering_lint[:25],
+            "member_clearance_violations": member_clearance_violations[:20],
         },
     }
 
@@ -1153,8 +1527,21 @@ def inspect_drawing(
             "units_mm_ok": result_dict["units_mm_ok"],
             "total_entities": result_dict["total_entities"],
             "check_stats": check_stats,
+            "dimension_count": result_dict["dimension_count"],
+            "text_count": result_dict["text_count"],
+            "line_count": result_dict["line_count"],
+            "circle_count": result_dict["circle_count"],
+            "member_clearance_violations": member_clearance_violations,
+            "member_clearance_ok": member_clearance_ok,
+            "member_clearance_checked": member_clearance_checked,
+            "drawing_clean": drawing_clean,
+            "structure_clean": structure_clean,
+            "audit_grade": audit_grade,
+            "verified_complete": verified_complete,
+            "checked_scope": checked_scope,
             "skipped_checks": skipped_checks,
             "blind_spot_notices": blind_spot_notices,
+            "recommended_helpers": recommended_helpers,
             "quality_gates": result_dict["quality_gates"],
             "non_empty_issues": compact_issues,
         }
@@ -1164,7 +1551,7 @@ def inspect_drawing(
 
 
 def _configure_cjk_matplotlib() -> None:
-    candidates = ["SimSun", "Microsoft YaHei", "SimHei", "DengXian"]
+    candidates = ["SimSun", "Microsoft YaHei", "SimHei", "DengXian", "Segoe UI Symbol"]
     available = {f.name for f in font_manager.fontManager.ttflist}
     chosen = [c for c in candidates if c in available]
     if chosen:
@@ -1321,7 +1708,14 @@ def plot_pdf_native(
         raise FileNotFoundError(f"Input file not found: {in_path}")
     out_pdf.parent.mkdir(parents=True, exist_ok=True)
     if out_pdf.exists():
-        out_pdf.unlink()
+        if _is_windows_target_locked(out_pdf):
+            return _target_locked_result(out_pdf)
+        try:
+            out_pdf.unlink()
+        except PermissionError:
+            if _is_windows_target_locked(out_pdf):
+                return _target_locked_result(out_pdf)
+            raise
 
     accore_bin = _find_accore(str(accore) if accore else None)
     sheet_key = sheet.upper()
@@ -1463,6 +1857,11 @@ def register_visual_review_entries(
             "source": str(ent.get("source", "")),
             "region": ent.get("region", ""),
             "kind": ent.get("kind", "cad_crop"),
+            "image_sha256": ent.get("image_sha256", ""),
+            "generated_at": ent.get("generated_at", now_iso),
+            "crop_box": ent.get("crop_box"),
+            "cropped_text_warning": ent.get("cropped_text_warning"),
+            "source_script": str(ent.get("source_script", "")),
             "status": "UNVERIFIED",
             "visible_facts": "",
             "severity": "",
@@ -1495,6 +1894,163 @@ def _parse_box_spec(spec: str) -> dict[str, Any]:
     return {"name": name.strip() or "crop", "box": vals}
 
 
+def _cropped_text_warning(
+    dxf_path: Path | None,
+    crop_box: tuple[float, float, float, float],
+    layout_name: str | None = None,
+) -> dict[str, Any]:
+    """Detect TEXT/MTEXT/ATTRIB whose calibrated bbox crosses the crop boundary.
+
+    Empty/whitespace-only text entities are counted separately in `empty_text_entities`
+    instead of inflating `skipped_unsupported_text`.
+    """
+    if dxf_path is None:
+        return {"count": 0, "items": [], "note": "DWG text-clipping pre-check unavailable (DXF conversion failed)"}
+    try:
+        doc = ezdxf.readfile(str(dxf_path))
+        style_map = build_style_font_map(doc)
+        layout = doc.layouts.get(layout_name) if layout_name else doc.modelspace()
+        cx0, cy0, cx1, cy1 = [float(v) for v in crop_box]
+        items: list[dict[str, Any]] = []
+        skipped_unsupported = 0
+        empty_text_entities = 0
+        tol = 1e-6
+        for ent, _src in iter_expanded_entities(layout):
+            dt = ent.dxftype()
+            if dt not in ("TEXT", "MTEXT", "ATTRIB"):
+                continue
+            raw_txt = (ent.plain_text() if dt == "MTEXT" else (ent.dxf.text or ""))
+            if not raw_txt.strip():
+                empty_text_entities += 1
+                continue
+            tb = approx_text_box_calibrated(ent, style_map)
+            if tb is None:
+                skipped_unsupported += 1
+                continue
+            x0, y0, x1, y1 = tb
+            if not _box_overlap(tb, (cx0, cy0, cx1, cy1), pad=0.0):
+                continue
+            edges: list[str] = []
+            if x0 < cx0 - tol:
+                edges.append("left")
+            if x1 > cx1 + tol:
+                edges.append("right")
+            if y0 < cy0 - tol:
+                edges.append("bottom")
+            if y1 > cy1 + tol:
+                edges.append("top")
+            if not edges:
+                continue
+            items.append({
+                "text": raw_txt,
+                "edges": edges,
+                "bbox": [round(x0, 3), round(y0, 3), round(x1, 3), round(y1, 3)],
+                "handle": str(getattr(ent.dxf, "handle", "")),
+                "type": dt,
+            })
+        out: dict[str, Any] = {"count": len(items), "items": items[:50]}
+        if len(items) > 50:
+            out["truncated"] = len(items) - 50
+        if skipped_unsupported:
+            out["skipped_unsupported_text"] = skipped_unsupported
+        if empty_text_entities:
+            out["empty_text_entities"] = empty_text_entities
+        return out
+    except Exception as exc:
+        return {"count": 0, "items": [], "note": f"text-clipping pre-check failed: {exc}"}
+
+
+def _compute_dxf_extents(dxf_path: Path, layout_name: str | None = None) -> tuple[float, float, float, float] | None:
+    """Compute overall DXF geometry extents (min_x, min_y, max_x, max_y) for raster mapping."""
+    doc = ezdxf.readfile(str(dxf_path))
+    style_map = build_style_font_map(doc)
+    layout = doc.layouts.get(layout_name) if layout_name else doc.modelspace()
+    xs: list[float] = []
+    ys: list[float] = []
+
+    def _add(x: float, y: float) -> None:
+        if math.isfinite(x) and math.isfinite(y):
+            xs.append(x)
+            ys.append(y)
+
+    for ent, _src in iter_expanded_entities(layout):
+        dt = ent.dxftype()
+        try:
+            if dt == "LINE":
+                _add(float(ent.dxf.start.x), float(ent.dxf.start.y))
+                _add(float(ent.dxf.end.x), float(ent.dxf.end.y))
+            elif dt == "LWPOLYLINE":
+                for p in ent.get_points("xy"):
+                    _add(float(p[0]), float(p[1]))
+            elif dt in ("CIRCLE", "ARC"):
+                cx, cy, r = float(ent.dxf.center.x), float(ent.dxf.center.y), float(ent.dxf.radius)
+                _add(cx - r, cy - r)
+                _add(cx + r, cy + r)
+            elif dt in ("TEXT", "MTEXT", "ATTRIB"):
+                tb = approx_text_box_calibrated(ent, style_map)
+                if tb is not None:
+                    _add(tb[0], tb[1])
+                    _add(tb[2], tb[3])
+        except Exception:
+            continue
+    if not xs or not ys:
+        return None
+    x0, x1 = min(xs), max(xs)
+    y0, y1 = min(ys), max(ys)
+    if x1 <= x0 or y1 <= y0:
+        return None
+    return (x0, y0, x1, y1)
+
+
+def _crop_official_raster_by_dxf_box(
+    im: Any,
+    dxf_extents: tuple[float, float, float, float],
+    crop_box: tuple[float, float, float, float],
+    out_png: Path,
+) -> tuple[bool, list[int]]:
+    """Map DXF model box onto an official AutoCAD PNG/PDF raster image and save crop."""
+    W, H = im.size
+    fx0, fy0, fx1, fy1 = dxf_extents
+    dxf_w, dxf_h = fx1 - fx0, fy1 - fy0
+    ink_x0, ink_y0, ink_x1, ink_y1 = 0, 0, W, H
+
+    try:
+        rgb = im.convert("RGB")
+        # Detect non-white drawing ink frame when AutoCAD -PLOT adds light page margins.
+        gray = rgb.convert("L")
+        mask = gray.point(lambda p: 255 if p < 248 else 0)
+        ink_bb = mask.getbbox()
+        if ink_bb is not None:
+            ix0, iy0, ix1, iy1 = ink_bb
+            iw, ih = ix1 - ix0, iy1 - iy0
+            if iw > 0 and ih > 0 and (iw / W) >= 0.65 and (ih / H) >= 0.65:
+                dxf_ar = dxf_w / max(dxf_h, 1e-6)
+                ink_ar = iw / max(ih, 1e-6)
+                if abs(ink_ar / dxf_ar - 1.0) <= 0.15:
+                    ink_x0, ink_y0, ink_x1, ink_y1 = ix0, iy0, ix1, iy1
+    except Exception:
+        pass
+
+    bx0, by0, bx1, by1 = [float(v) for v in crop_box]
+    u0 = (bx0 - fx0) / dxf_w
+    u1 = (bx1 - fx0) / dxf_w
+    v0 = 1.0 - (by1 - fy0) / dxf_h
+    v1 = 1.0 - (by0 - fy0) / dxf_h
+
+    px0 = int(round(ink_x0 + u0 * (ink_x1 - ink_x0)))
+    px1 = int(round(ink_x0 + u1 * (ink_x1 - ink_x0)))
+    py0 = int(round(ink_y0 + v0 * (ink_y1 - ink_y0)))
+    py1 = int(round(ink_y0 + v1 * (ink_y1 - ink_y0)))
+
+    px0 = max(0, min(W - 1, px0))
+    py0 = max(0, min(H - 1, py0))
+    px1 = max(px0 + 1, min(W, px1))
+    py1 = max(py0 + 1, min(H, py1))
+    cropped = im.crop((px0, py0, px1, py1))
+    cropped.save(str(out_png))
+    return out_png.is_file(), [px0, py0, px1, py1]
+
+
 def crop_drawing(
     in_path: Path,
     out_dir: Path,
@@ -1506,8 +2062,12 @@ def crop_drawing(
     coord_mode: str = "auto",
     manifest_path: Path | None = None,
     accore: Path | None = None,
+    source_image: Path | None = None,
+    source_pdf: Path | None = None,
+    auto_expand: bool = False,
+    source_script: Path | None = None,
 ) -> dict[str, Any]:
-    """Export local high-resolution crops from DXF/DWG (vector) or PNG/JPG (raster) and update manifest."""
+    """Export high-resolution crops from DXF/DWG (vector or mapped official PNG/PDF) or PNG/JPG and update manifest."""
     in_path = in_path.resolve()
     out_dir = out_dir.resolve()
     if not in_path.is_file():
@@ -1520,31 +2080,128 @@ def crop_drawing(
     is_vector = ext in (".dxf", ".dwg")
     outputs: list[dict[str, Any]] = []
     manifest_entries: list[dict[str, Any]] = []
+    cropped_text_warning_count = 0
+    src_script_str = str(source_script.resolve()) if source_script else ""
 
     if is_vector:
-        for idx, spec in enumerate(boxes):
-            name = str(spec.get("name") or f"crop_{idx + 1}")
-            safe_name = re.sub(r"[^\w\-.]+", "_", name).strip("_") or f"crop_{idx + 1}"
-            bx = tuple(float(v) for v in spec["box"])
-            out_png = out_dir / f"crop_{in_path.stem}_{safe_name}.png"
-            r = render_drawing(
-                in_path,
-                out_png,
-                dpi=dpi,
-                bg=bg,
-                layout_name=layout_name,
-                accore=accore,
-                crop_box=(bx[0], bx[1], bx[2], bx[3]),
-            )
-            outputs.append({"name": name, "output": str(out_png), "ok": r.get("ok", False), "crop_box": list(bx)})
-            if r.get("ok", False):
-                manifest_entries.append({
-                    "image": str(out_png),
-                    "name": name,
-                    "source": str(in_path),
-                    "region": f"dxf_box={list(bx)}",
-                    "kind": "cad_vector_crop",
-                })
+        warn_dxf: Path | None = in_path if ext == ".dxf" else None
+        tmp_warn_dxf: Path | None = None
+        if ext == ".dwg":
+            tmp_warn_dxf = _get_temp_root() / f"crop_textcheck_{in_path.stem}.dxf"
+            try:
+                conv_warn = _convert_file(in_path, tmp_warn_dxf, version="2018", accore=accore)
+                warn_dxf = tmp_warn_dxf if conv_warn.get("ok") else None
+            except Exception:
+                warn_dxf = None
+
+        official_im: Any = None
+        dxf_extents: tuple[float, float, float, float] | None = None
+        if source_image is not None or source_pdf is not None:
+            from PIL import Image
+            if warn_dxf is None:
+                raise ValueError("--source-image/--source-pdf mapping requires readable DXF geometry")
+            dxf_extents = _compute_dxf_extents(warn_dxf, layout_name)
+            if dxf_extents is None:
+                raise ValueError(f"Could not compute DXF extents for raster mapping: {warn_dxf}")
+            if source_image is not None:
+                sp = source_image.resolve()
+                if not sp.is_file():
+                    raise FileNotFoundError(f"source_image not found: {sp}")
+                official_im = Image.open(str(sp))
+                official_im.load()
+            elif source_pdf is not None:
+                spdf = source_pdf.resolve()
+                if not spdf.is_file():
+                    raise FileNotFoundError(f"source_pdf not found: {spdf}")
+                import pymupdf
+                with pymupdf.open(str(spdf)) as pdf_doc:
+                    page = pdf_doc[0]
+                    pix = page.get_pixmap(matrix=pymupdf.Matrix(dpi / 72.0, dpi / 72.0), alpha=False)
+                    official_im = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+
+        try:
+            for idx, spec in enumerate(boxes):
+                name = str(spec.get("name") or f"crop_{idx + 1}")
+                safe_name = re.sub(r"[^\w\-.]+", "_", name).strip("_") or f"crop_{idx + 1}"
+                bx = tuple(float(v) for v in spec["box"])
+                tw = _cropped_text_warning(warn_dxf, (bx[0], bx[1], bx[2], bx[3]), layout_name)
+                expanded_from: list[float] | None = None
+                if auto_expand and tw.get("count", 0) > 0:
+                    nx0, ny0, nx1, ny1 = bx
+                    for item in tw.get("items", []):
+                        tb = item.get("bbox")
+                        if tb and len(tb) == 4:
+                            th = max(float(tb[3]) - float(tb[1]), 2.0)
+                            pad = max(5.0, 0.5 * th)
+                            nx0 = min(nx0, float(tb[0]) - pad)
+                            ny0 = min(ny0, float(tb[1]) - pad)
+                            nx1 = max(nx1, float(tb[2]) + pad)
+                            ny1 = max(ny1, float(tb[3]) + pad)
+                    expanded_from = list(bx)
+                    bx = (round(nx0, 3), round(ny0, 3), round(nx1, 3), round(ny1, 3))
+                    tw = _cropped_text_warning(warn_dxf, bx, layout_name)
+
+                out_png = out_dir / f"crop_{in_path.stem}_{safe_name}.png"
+                if official_im is not None and dxf_extents is not None:
+                    png_ok, px_box = _crop_official_raster_by_dxf_box(official_im, dxf_extents, bx, out_png)
+                    rec_out: dict[str, Any] = {
+                        "name": name,
+                        "output": str(out_png),
+                        "ok": png_ok,
+                        "crop_box": list(bx),
+                        "px_box": px_box,
+                        "mapped_from": str((source_image or source_pdf).resolve()),
+                    }
+                    kind_tag = "official_raster_mapped_crop"
+                else:
+                    r = render_drawing(
+                        in_path,
+                        out_png,
+                        dpi=dpi,
+                        bg=bg,
+                        layout_name=layout_name,
+                        accore=accore,
+                        crop_box=(bx[0], bx[1], bx[2], bx[3]),
+                    )
+                    png_ok = bool(r.get("ok", False)) and out_png.is_file()
+                    rec_out = {"name": name, "output": str(out_png), "ok": png_ok, "crop_box": list(bx)}
+                    kind_tag = "cad_vector_crop"
+
+                if expanded_from is not None:
+                    rec_out["auto_expanded_from"] = expanded_from
+
+                if png_ok and out_png.is_file():
+                    png_bytes = out_png.read_bytes()
+                    sha = hashlib.sha256(png_bytes).hexdigest()
+                    gen_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                    rec_out.update({"image_sha256": sha, "generated_at": gen_at, "cropped_text_warning": tw})
+                    cropped_text_warning_count += int(tw.get("count", 0))
+                    manifest_entries.append({
+                        "image": str(out_png),
+                        "name": name,
+                        "source": str(in_path),
+                        "region": f"dxf_box={list(bx)}",
+                        "kind": kind_tag,
+                        "image_sha256": sha,
+                        "generated_at": gen_at,
+                        "crop_box": list(bx),
+                        "cropped_text_warning": tw,
+                        "source_script": src_script_str,
+                    })
+                else:
+                    rec_out["cropped_text_warning"] = None
+                outputs.append(rec_out)
+        finally:
+            if official_im is not None:
+                try:
+                    official_im.close()
+                except Exception:
+                    pass
+            if tmp_warn_dxf is not None:
+                try:
+                    tmp_warn_dxf.unlink(missing_ok=True)
+                except OSError:
+                    pass
     else:
         from PIL import Image
 
@@ -1572,13 +2229,24 @@ def crop_drawing(
                 cropped = im.crop(px_box)
                 out_png = out_dir / f"crop_{in_path.stem}_{safe_name}.png"
                 cropped.save(str(out_png))
-                outputs.append({"name": name, "output": str(out_png), "ok": out_png.is_file(), "px_box": list(px_box)})
+                png_ok = out_png.is_file()
+                sha = hashlib.sha256(out_png.read_bytes()).hexdigest() if png_ok else ""
+                gen_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                outputs.append({
+                    "name": name, "output": str(out_png), "ok": png_ok, "px_box": list(px_box),
+                    "image_sha256": sha, "generated_at": gen_at, "cropped_text_warning": None,
+                })
                 manifest_entries.append({
                     "image": str(out_png),
                     "name": name,
                     "source": str(in_path),
                     "region": f"px_box={list(px_box)}",
                     "kind": "raster_crop",
+                    "image_sha256": sha,
+                    "generated_at": gen_at,
+                    "crop_box": list(px_box),
+                    "cropped_text_warning": None,
+                    "source_script": src_script_str,
                 })
 
     mf_path = manifest_path or (out_dir / "visual_review_manifest.json")
@@ -1588,64 +2256,24 @@ def crop_drawing(
         "input": str(in_path),
         "out_dir": str(out_dir),
         "crops": outputs,
+        "cropped_text_warning_count": cropped_text_warning_count,
         **mf_info,
-        "reminder": "Ensure crops cover dense nodes, view titles/axis bubbles, and rightmost table/note borders; inspect one image at a time.",
+        "reminder": "Review cropped_text_warning before sign-off: 裁切可能截断边缘文字，必要时扩大裁切框或启用 --auto-expand 重出图。Ensure crops cover dense nodes, view titles/axis bubbles, and rightmost table/note borders; inspect one image at a time.",
     }
 
 
-def verify_review_manifest(manifest_path: Path, *, min_fact_chars: int = 15) -> dict[str, Any]:
-    """Validate visual_review_manifest.json delivery gate."""
-    manifest_path = manifest_path.resolve()
-    if not manifest_path.is_file():
-        return {"ok": False, "error": f"Manifest file not found: {manifest_path}"}
-    data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    items = data.get("items", [])
-    if not items:
-        return {"ok": False, "error": "Manifest contains zero items.", "manifest": str(manifest_path)}
-
-    counts = Counter()
-    failures: list[dict[str, Any]] = []
-    for idx, it in enumerate(items):
-        status = str(it.get("status", "UNVERIFIED")).strip().upper()
-        img = str(it.get("image", ""))
-        name = str(it.get("name", f"item_{idx}"))
-        counts[status] += 1
-
-        if not img or not Path(img).is_file():
-            failures.append({"name": name, "reason": "image_missing", "image": img})
-            continue
-
-        if status in ("VERIFIED_PASS", "VERIFIED_ISSUES"):
-            facts = str(it.get("visible_facts", "")).strip()
-            if len(facts) < min_fact_chars or facts.lower() in _GENERIC_FACTS:
-                failures.append({
-                    "name": name,
-                    "status": status,
-                    "reason": f"visible_facts too short or generic (need >= {min_fact_chars} chars describing concrete geometry/text)",
-                })
-        elif status == "UNVERIFIED_NO_VISION":
-            err = str(it.get("vision_error", "")).strip()
-            if len(err) < 8:
-                failures.append({
-                    "name": name,
-                    "status": status,
-                    "reason": "UNVERIFIED_NO_VISION requires verbatim non-empty vision_error (>= 8 chars)",
-                })
-        else:
-            failures.append({
-                "name": name,
-                "status": status,
-                "reason": "Item is UNVERIFIED or has invalid status (must inspect or record genuine vision_error)",
-            })
-
-    ok = len(failures) == 0 and counts.get("UNVERIFIED", 0) == 0
-    return {
-        "ok": ok,
-        "manifest": str(manifest_path),
-        "total": len(items),
-        "status_counts": dict(counts),
-        "failures": failures,
-    }
+def verify_review_manifest(
+    manifest_path: Path,
+    *,
+    min_fact_chars: int = 15,
+    strict_blind: bool = False,
+) -> dict[str, Any]:
+    """Validate visual_review_manifest.json delivery gate (delegates to checklist_guard)."""
+    return verify_visual_manifest(
+        manifest_path,
+        min_fact_chars=min_fact_chars,
+        strict_blind=strict_blind,
+    )
 
 
 def batch_inspect_drawings(
@@ -1654,6 +2282,7 @@ def batch_inspect_drawings(
     accore: Path | None = None,
     near_miss_tol: float = 0.5,
     log_dir: Path | None = None,
+    scale: float | None = None,
 ) -> dict[str, Any]:
     """Run compact summary inspection across multiple DXF/DWG paths or globs, optionally dumping full JSON logs."""
     files: list[Path] = []
@@ -1678,7 +2307,7 @@ def batch_inspect_drawings(
     all_ok = True
     all_clean = True
     for fp in unique_files:
-        full_res = inspect_drawing(fp, accore=accore, near_miss_tol=near_miss_tol, summary_only=False)
+        full_res = inspect_drawing(fp, accore=accore, near_miss_tol=near_miss_tol, summary_only=False, scale=scale)
         if log_dir is not None:
             (log_dir / f"{fp.stem}_inspect.json").write_text(
                 json.dumps(full_res, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -1695,10 +2324,15 @@ def batch_inspect_drawings(
             "file": str(fp),
             "ok": True,
             "all_clean": qg["all_clean"],
+            "drawing_clean": qg.get("drawing_clean"),
+            "structure_clean": qg.get("structure_clean"),
+            "audit_grade": qg.get("audit_grade"),
+            "verified_complete": qg.get("verified_complete"),
             "warnings_count": qg["warnings_count"],
             "check_stats": full_res["check_stats"],
             "skipped_checks": full_res["skipped_checks"],
             "blind_spot_notices": full_res["blind_spot_notices"],
+            "recommended_helpers": full_res.get("recommended_helpers", []),
             "quality_gates": qg,
             "non_empty_issues": {k: v[:5] for k, v in full_res["issues"].items() if v},
         })
@@ -1731,6 +2365,7 @@ def main() -> int:
     p_ins.add_argument("file")
     p_ins.add_argument("--accore", default=None)
     p_ins.add_argument("--near-miss-tol", type=float, default=0.5)
+    p_ins.add_argument("--scale", type=float, default=None, help="Optional drawing scale denominator (e.g. 10 for 1:10) to scale member clearance threshold 15/scale")
     p_ins.add_argument("--skip-text-overlap", action="store_true")
     p_ins.add_argument("--ascii-map", action="store_true", help="Include 60x20 ASCII layout helper map (never replaces vision)")
     p_ins.add_argument("--summary", action="store_true", help="Compact summary output with quality_gates and non-empty issues only")
@@ -1739,6 +2374,7 @@ def main() -> int:
     p_bins.add_argument("files", nargs="+", help="DXF/DWG paths, directories, or globs")
     p_bins.add_argument("--accore", default=None)
     p_bins.add_argument("--near-miss-tol", type=float, default=0.5)
+    p_bins.add_argument("--scale", type=float, default=None, help="Optional drawing scale denominator for member clearance threshold 15/scale")
     p_bins.add_argument("--log-dir", default=None, help="Optional directory to dump full per-file JSON reports")
 
     p_crop = sub.add_parser("crop")
@@ -1751,11 +2387,31 @@ def main() -> int:
     p_crop.add_argument("--bg", default="#FFFFFF")
     p_crop.add_argument("--layout", default=None)
     p_crop.add_argument("--manifest", default=None, help="Path to visual_review_manifest.json")
+    p_crop.add_argument("--source-image", default=None, help="Optional official AutoCAD PNG to crop via DXF extent coordinate mapping")
+    p_crop.add_argument("--source-pdf", default=None, help="Optional official AutoCAD PDF to render & crop via DXF extent coordinate mapping")
+    p_crop.add_argument("--auto-expand", action="store_true", help="Automatically expand crop box when edge text would be clipped")
+    p_crop.add_argument("--source-script", default=None, help="Optional drawing generator script path recorded in manifest for freshness check")
     p_crop.add_argument("--accore", default=None)
 
     p_vr = sub.add_parser("verify-review")
     p_vr.add_argument("manifest", help="Path to visual_review_manifest.json")
     p_vr.add_argument("--min-fact-chars", type=int, default=15)
+    p_vr.add_argument("--checklist", default=None, help="Optional v4.1 delivery checklist JSON; failures block the review")
+    p_vr.add_argument("--strict-blind", action="store_true", help="Enforce strict-blind evidence (text_quotes, geometry_facts, anti-batch-stamping)")
+
+    p_vc = sub.add_parser("verify-checklist")
+    p_vc.add_argument("checklist", help="Path to v4.1 delivery checklist JSON")
+
+    p_sb = sub.add_parser("sheet-budget")
+    p_sb.add_argument("budget_json", nargs="?", default=None,
+                      help="Optional sheet_budget.json file ({sheet|sheet_size, views, margins, strict})")
+    p_sb.add_argument("--sheet", default=None, help="Standard sheet A4P..A0L or custom WxH in mm (e.g. 500x350)")
+    p_sb.add_argument("--view", action="append", default=[],
+                      help="View spec 'name,width_mm,height_mm[,scale]' in model units (repeatable); scale like 1:100, 100 or 0.01")
+    p_sb.add_argument("--margins", default=None, help="Optional margins 'left,right,top,bottom' in mm")
+    p_sb.add_argument("--min-border-margin", type=float, default=None, help="Optional minimum inner border margin in mm (<4.0 warns BORDER_TOO_TIGHT)")
+    p_sb.add_argument("--view-gap", type=float, default=0.0, help="Optional minimum gap between adjacent views in drawn mm during 2D packing")
+    p_sb.add_argument("--strict", action="store_true", default=False, help="Exit 1 when strict_ok is false (overflow, unpackable 2D, or over-dense layout)")
 
     p_conv = sub.add_parser("convert")
     p_conv.add_argument("--in", dest="inp", required=True)
@@ -1813,6 +2469,7 @@ def main() -> int:
                 skip_text_overlap=args.skip_text_overlap,
                 include_ascii_map=args.ascii_map,
                 summary_only=args.summary,
+                scale=args.scale,
             )
         elif args.cmd == "batch-inspect":
             result = batch_inspect_drawings(
@@ -1820,6 +2477,7 @@ def main() -> int:
                 accore=Path(args.accore) if args.accore else None,
                 near_miss_tol=args.near_miss_tol,
                 log_dir=Path(args.log_dir) if args.log_dir else None,
+                scale=args.scale,
             )
         elif args.cmd == "crop":
             box_list: list[dict[str, Any]] = []
@@ -1840,9 +2498,102 @@ def main() -> int:
                 coord_mode=args.coord_mode,
                 manifest_path=Path(args.manifest) if args.manifest else None,
                 accore=Path(args.accore) if args.accore else None,
+                source_image=Path(args.source_image) if args.source_image else None,
+                source_pdf=Path(args.source_pdf) if args.source_pdf else None,
+                auto_expand=args.auto_expand,
+                source_script=Path(args.source_script) if args.source_script else None,
             )
         elif args.cmd == "verify-review":
-            result = verify_review_manifest(Path(args.manifest), min_fact_chars=args.min_fact_chars)
+            result = verify_review_manifest(
+                Path(args.manifest),
+                min_fact_chars=args.min_fact_chars,
+                strict_blind=args.strict_blind,
+            )
+            if args.checklist:
+                guard = check_checklist(Path(args.checklist))
+                result["checklist_guard"] = guard
+                result["ok"] = bool(result.get("ok", False)) and bool(guard["ok"])
+        elif args.cmd == "verify-checklist":
+            result = check_checklist(Path(args.checklist))
+        elif args.cmd == "sheet-budget":
+            from cad_layout_helper import check_sheet_capacity
+            sb_data: dict[str, Any] = {}
+            if args.budget_json:
+                raw_cfg = json.loads(Path(args.budget_json).read_text(encoding="utf-8"))
+                if isinstance(raw_cfg, list):
+                    sb_data = {"views": raw_cfg}
+                elif isinstance(raw_cfg, dict):
+                    sb_data = raw_cfg
+                else:
+                    raise ValueError("sheet-budget JSON must be an object or a views array")
+            sheet_from_json = sb_data.get("sheet", sb_data.get("sheet_size", sb_data.get("paper")))
+            if args.sheet is not None:
+                sheet_raw: Any = args.sheet
+            elif sheet_from_json is not None:
+                sheet_raw = sheet_from_json
+            else:
+                raise ValueError("sheet-budget requires --sheet or a 'sheet'/'sheet_size' key in the JSON file")
+            if isinstance(sheet_raw, str) and "x" not in sheet_raw.lower() and "×" not in sheet_raw:
+                sheet_arg: Any = sheet_raw
+            elif isinstance(sheet_raw, str):
+                m_custom = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*[xX×]\s*(\d+(?:\.\d+)?)\s*", sheet_raw)
+                if not m_custom:
+                    raise ValueError(f"Invalid sheet specification: {sheet_raw!r}")
+                sheet_arg = (float(m_custom.group(1)), float(m_custom.group(2)))
+            else:
+                sheet_arg = sheet_raw
+            json_views = sb_data.get("views", [])
+            if not isinstance(json_views, list):
+                raise ValueError("sheet-budget JSON 'views' must be a list")
+            sb_views: list[dict[str, Any]] = []
+            for item in json_views:
+                if not isinstance(item, dict):
+                    raise ValueError("sheet-budget JSON view entries must be objects")
+                vj: dict[str, Any] = {
+                    "name": item.get("name", ""),
+                    "width": item.get("width", item.get("w")),
+                    "height": item.get("height", item.get("h")),
+                }
+                for opt_k in ("scale", "scale_x", "scale_y", "pad_w", "pad_h"):
+                    if item.get(opt_k) is not None:
+                        vj[opt_k] = item.get(opt_k)
+                sb_views.append(vj)
+            for spec in args.view:
+                parts = [p.strip() for p in spec.split(",")]
+                if len(parts) not in (3, 4):
+                    raise ValueError(f"Invalid --view '{spec}', expected 'name,width,height,scale'")
+                v: dict[str, Any] = {"name": parts[0], "width": float(parts[1]), "height": float(parts[2])}
+                if len(parts) == 4 and parts[3]:
+                    v["scale"] = parts[3]
+                sb_views.append(v)
+            if not sb_views:
+                raise ValueError("sheet-budget requires at least one view (--view or JSON 'views')")
+            sb_margins: dict[str, float] | None = None
+            json_margins = sb_data.get("margins")
+            if json_margins is not None:
+                if isinstance(json_margins, dict):
+                    sb_margins = {k: float(v) for k, v in json_margins.items() if k in ("left", "right", "top", "bottom")}
+                elif isinstance(json_margins, (list, tuple)) and len(json_margins) == 4:
+                    sb_margins = {"left": float(json_margins[0]), "right": float(json_margins[1]),
+                                  "top": float(json_margins[2]), "bottom": float(json_margins[3])}
+                else:
+                    raise ValueError("sheet-budget JSON 'margins' must be an object or [left,right,top,bottom]")
+            if args.margins:
+                mp = [float(x.strip()) for x in args.margins.split(",")]
+                if len(mp) != 4:
+                    raise ValueError(f"Invalid --margins '{args.margins}', expected 'left,right,top,bottom'")
+                sb_margins = {"left": mp[0], "right": mp[1], "top": mp[2], "bottom": mp[3]}
+            if args.budget_json and not args.strict and "strict" in sb_data:
+                args.strict = bool(sb_data.get("strict"))
+            min_bm = args.min_border_margin if args.min_border_margin is not None else sb_data.get("min_border_margin_mm")
+            vgap = args.view_gap if args.view_gap else float(sb_data.get("view_gap_mm", 0.0) or 0.0)
+            result = check_sheet_capacity(
+                sheet_arg,
+                sb_views,
+                sb_margins,
+                min_border_margin_mm=min_bm,
+                view_gap_mm=vgap,
+            )
         elif args.cmd == "convert":
             result = _convert_file(
                 Path(args.inp),
@@ -1889,6 +2640,8 @@ def main() -> int:
         return 1
 
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    if args.cmd == "sheet-budget" and args.strict and not result.get("strict_ok", False):
+        return 1
     return 0 if result.get("ok", False) else 1
 
 

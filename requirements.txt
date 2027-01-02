@@ -1,22 +1,24 @@
-# Core minimal dependencies (2D DXF drafting, STRtree DRC, crop/render, legacy Excel/PDF table QA)
-ezdxf>=1.4.0
-shapely>=2.0.0
-matplotlib>=3.8.0
-pillow>=10.0.0
-fonttools>=4.40.0
-pymupdf>=1.24.0
-openpyxl>=3.1.0
+# Core minimal dependencies (2D DXF drafting, STRtree DRC, deep audit, crop/render, legacy Excel/PDF table QA)
+ezdxf>=1.4.0,<2.0
+shapely>=2.0.0,<3.0
+matplotlib>=3.8.0,<4.0
+pillow>=10.0.0,<14.0
+fonttools>=4.40.0,<5.0
+pymupdf>=1.24.0,<3.0
+openpyxl>=3.1.0,<4.0
 
 # Structural FEM & Word OMML calculation-book dependencies
-anastruct>=1.7.0
-numpy>=1.26.0
-scipy>=1.11.0
-python-docx>=1.1.0
-latex2mathml>=3.7.0
-lxml>=5.0.0
+anastruct>=1.7.0,<2.0
+numpy>=1.26.0,<3.0
+scipy>=1.11.0,<2.0
+python-docx>=1.1.0,<2.0
+latex2mathml>=3.7.0,<4.0
+lxml>=5.0.0,<7.0
 
 # Optional pure-Python OMML fallback for WPS / Office-free machines:
-# mathml2omml>=0.0.1
+# mathml2omml>=0.0.1,<1.0
 # Optional RC / steel section analysis:
-# concreteproperties>=0.8.0
-# sectionproperties>=3.10.0
+# concreteproperties>=0.8.0,<2.0
+# sectionproperties>=3.10.0,<4.0
+# Development / regression test runner:
+# pytest>=8.0.0,<10.0
