@@ -1,0 +1,554 @@
+{
+  "standard_ref": "GB 50010-2010(2015)",
+  "title": "连续主梁配筋施工图",
+  "dwg_no": "S-RC-01",
+  "material": "C30 / HRB400",
+  "geometry": {
+    "spans_mm": [
+      6600.0,
+      6600.0
+    ],
+    "total_span_mm": 13200.0,
+    "b_mm": 300.0,
+    "h_mm": 650.0,
+    "bf_mm": 1800.0,
+    "hf_mm": 100.0,
+    "cover_mm": 25.0,
+    "col_w_mm": 400.0
+  },
+  "checks": {
+    "midspan_flexure": {
+      "ok": true,
+      "standard_ref": "GB 50010-2010(2015)",
+      "t_type": "Type-I",
+      "concrete": "C30",
+      "rebar": "HRB400",
+      "M_kNm": 228.5,
+      "Mf_lim_kNm": 1428.57,
+      "b_mm": 300.0,
+      "h_mm": 650.0,
+      "bf_prime_mm": 1800.0,
+      "hf_prime_mm": 100.0,
+      "h0_mm": 605.0,
+      "xi": 0.0246,
+      "xi_b": 0.518,
+      "x_mm": 14.86,
+      "As_calc_mm2": 1062.2,
+      "As_min_mm2": 390.0,
+      "As_req_mm2": 1062.2,
+      "recommended_rebar": {
+        "spec": "3D22",
+        "spec_cn": "3Φ22",
+        "n": 3,
+        "d_mm": 22,
+        "As_pro_mm2": 1140.4,
+        "margin_pct": 7.4,
+        "clear_spacing_mm": 84.0,
+        "fits_one_row": true
+      },
+      "rebar_options": [
+        {
+          "spec": "3D22",
+          "spec_cn": "3Φ22",
+          "n": 3,
+          "d_mm": 22,
+          "As_pro_mm2": 1140.4,
+          "margin_pct": 7.4,
+          "clear_spacing_mm": 84.0,
+          "fits_one_row": true
+        },
+        {
+          "spec": "6D16",
+          "spec_cn": "6Φ16",
+          "n": 6,
+          "d_mm": 16,
+          "As_pro_mm2": 1206.4,
+          "margin_pct": 13.6,
+          "clear_spacing_mm": 27.6,
+          "fits_one_row": true
+        },
+        {
+          "spec": "2D28",
+          "spec_cn": "2Φ28",
+          "n": 2,
+          "d_mm": 28,
+          "As_pro_mm2": 1231.5,
+          "margin_pct": 15.9,
+          "clear_spacing_mm": 178.0,
+          "fits_one_row": true
+        },
+        {
+          "spec": "4D20",
+          "spec_cn": "4Φ20",
+          "n": 4,
+          "d_mm": 20,
+          "As_pro_mm2": 1256.6,
+          "margin_pct": 18.3,
+          "clear_spacing_mm": 51.3,
+          "fits_one_row": true
+        },
+        {
+          "spec": "5D18",
+          "spec_cn": "5Φ18",
+          "n": 5,
+          "d_mm": 18,
+          "As_pro_mm2": 1272.3,
+          "margin_pct": 19.8,
+          "clear_spacing_mm": 36.0,
+          "fits_one_row": true
+        },
+        {
+          "spec": "3D25",
+          "spec_cn": "3Φ25",
+          "n": 3,
+          "d_mm": 25,
+          "As_pro_mm2": 1472.6,
+          "margin_pct": 38.6,
+          "clear_spacing_mm": 79.5,
+          "fits_one_row": true
+        }
+      ]
+    },
+    "support_flexure": {
+      "ok": true,
+      "standard_ref": "GB 50010-2010(2015)",
+      "concrete": "C30",
+      "rebar": "HRB400",
+      "M_kNm": 286.4,
+      "b_mm": 300.0,
+      "h_mm": 650.0,
+      "a_s_mm": 65.0,
+      "h0_mm": 585.0,
+      "alpha_s": 0.1951,
+      "alpha_s_max": 0.3838,
+      "xi": 0.2191,
+      "xi_b": 0.518,
+      "x_mm": 128.16,
+      "gamma_s": 0.8905,
+      "As_calc_mm2": 1527.2,
+      "rho_min_pct": 0.2,
+      "As_min_mm2": 390.0,
+      "As_req_mm2": 1527.2,
+      "recommended_rebar": {
+        "spec": "5D20",
+        "spec_cn": "5Φ20",
+        "n": 5,
+        "d_mm": 20,
+        "As_pro_mm2": 1570.8,
+        "margin_pct": 2.9,
+        "clear_spacing_mm": 33.5,
+        "fits_one_row": true
+      },
+      "rebar_options": [
+        {
+          "spec": "5D20",
+          "spec_cn": "5Φ20",
+          "n": 5,
+          "d_mm": 20,
+          "As_pro_mm2": 1570.8,
+          "margin_pct": 2.9,
+          "clear_spacing_mm": 33.5,
+          "fits_one_row": true
+        },
+        {
+          "spec": "2D32",
+          "spec_cn": "2Φ32",
+          "n": 2,
+          "d_mm": 32,
+          "As_pro_mm2": 1608.5,
+          "margin_pct": 5.3,
+          "clear_spacing_mm": 170.0,
+          "fits_one_row": true
+        },
+        {
+          "spec": "3D28",
+          "spec_cn": "3Φ28",
+          "n": 3,
+          "d_mm": 28,
+          "As_pro_mm2": 1847.3,
+          "margin_pct": 21.0,
+          "clear_spacing_mm": 75.0,
+          "fits_one_row": true
+        },
+        {
+          "spec": "5D22",
+          "spec_cn": "5Φ22",
+          "n": 5,
+          "d_mm": 22,
+          "As_pro_mm2": 1900.7,
+          "margin_pct": 24.5,
+          "clear_spacing_mm": 31.0,
+          "fits_one_row": true
+        },
+        {
+          "spec": "4D25",
+          "spec_cn": "4Φ25",
+          "n": 4,
+          "d_mm": 25,
+          "As_pro_mm2": 1963.5,
+          "margin_pct": 28.6,
+          "clear_spacing_mm": 44.7,
+          "fits_one_row": true
+        },
+        {
+          "spec": "6D20",
+          "spec_cn": "6Φ20",
+          "n": 6,
+          "d_mm": 20,
+          "As_pro_mm2": 1885.0,
+          "margin_pct": 23.4,
+          "clear_spacing_mm": 22.8,
+          "fits_one_row": false
+        }
+      ]
+    },
+    "shear": {
+      "ok": true,
+      "standard_ref": "GB 50010-2010(2015)",
+      "V_kN": 268.0,
+      "V_max_kN": 627.41,
+      "section_ok": true,
+      "Vc_kN": 175.68,
+      "needs_calc_stirrups": true,
+      "stirrup": "2-D8@100",
+      "stirrup_cn": "Φ8@100(2肢)",
+      "Asv_mm2": 100.5,
+      "Vsv_kN": 158.79,
+      "Vu_kN": 334.46,
+      "strength_ok": true,
+      "rho_sv_pct": 0.3351,
+      "rho_sv_min_pct": 0.1271,
+      "rho_sv_ok": true,
+      "s_max_mm": 250,
+      "s_ok": true
+    },
+    "bent_bar_sync_ok": true
+  },
+  "bent_bar_2": {
+    "ok": true,
+    "standard_ref": "GB 50010-2010(2015)",
+    "bar_id": "2",
+    "points": [
+      [
+        150.0,
+        285.0
+      ],
+      [
+        150.0,
+        45.0
+      ],
+      [
+        5420.0,
+        45.0
+      ],
+      [
+        5980.0,
+        605.0
+      ],
+      [
+        8350.0,
+        605.0
+      ],
+      [
+        8350.0,
+        405.0
+      ]
+    ],
+    "bend_points": [
+      {
+        "direction": "right",
+        "x_bot_mm": 5420.0,
+        "y_bot_mm": 45.0,
+        "x_top_mm": 5980.0,
+        "y_top_mm": 605.0,
+        "bend_dx_mm": 560.0,
+        "bend_dy_mm": 560.0,
+        "diag_len_mm": 791.96,
+        "angle_deg": 45.0
+      }
+    ],
+    "segments": [
+      {
+        "name": "left_hook",
+        "kind": "hook",
+        "p1": [
+          150.0,
+          285.0
+        ],
+        "p2": [
+          150.0,
+          45.0
+        ],
+        "dx_mm": 0.0,
+        "dy_mm": -240.0,
+        "length_mm": 240.0
+      },
+      {
+        "name": "bottom_horiz",
+        "kind": "horiz_bot",
+        "p1": [
+          150.0,
+          45.0
+        ],
+        "p2": [
+          5420.0,
+          45.0
+        ],
+        "dx_mm": 5270.0,
+        "dy_mm": 0.0,
+        "length_mm": 5270.0
+      },
+      {
+        "name": "right_diag",
+        "kind": "diag",
+        "p1": [
+          5420.0,
+          45.0
+        ],
+        "p2": [
+          5980.0,
+          605.0
+        ],
+        "dx_mm": 560.0,
+        "dy_mm": 560.0,
+        "length_mm": 791.96
+      },
+      {
+        "name": "right_top_horiz",
+        "kind": "horiz_top",
+        "p1": [
+          5980.0,
+          605.0
+        ],
+        "p2": [
+          8350.0,
+          605.0
+        ],
+        "dx_mm": 2370.0,
+        "dy_mm": 0.0,
+        "length_mm": 2370.0
+      },
+      {
+        "name": "right_hook",
+        "kind": "hook",
+        "p1": [
+          8350.0,
+          605.0
+        ],
+        "p2": [
+          8350.0,
+          405.0
+        ],
+        "dx_mm": 0.0,
+        "dy_mm": -200.0,
+        "length_mm": 200.0
+      }
+    ],
+    "segment_lengths_mm": [
+      240.0,
+      5270.0,
+      791.96,
+      2370.0,
+      200.0
+    ],
+    "total_length_mm": 8871.96
+  },
+  "envelope": {
+    "x_mm": [
+      0.0,
+      300.0,
+      600.0,
+      900.0,
+      1200.0,
+      1500.0,
+      1800.0,
+      2100.0,
+      2400.0,
+      2700.0,
+      3000.0,
+      3300.0,
+      3600.0,
+      3900.0,
+      4200.0,
+      4500.0,
+      4800.0,
+      5100.0,
+      5400.0,
+      5700.0,
+      6000.0,
+      6300.0,
+      6600.0,
+      6900.0,
+      7200.0,
+      7500.0,
+      7800.0,
+      8100.0,
+      8400.0,
+      8700.0,
+      9000.0,
+      9300.0,
+      9600.0,
+      9900.0,
+      10200.0,
+      10500.0,
+      10800.0,
+      11100.0,
+      11400.0,
+      11700.0,
+      12000.0,
+      12300.0,
+      12600.0,
+      12900.0,
+      13200.0
+    ],
+    "m_pos_kNm": [
+      0.0,
+      38.7,
+      76.2,
+      111.5,
+      143.7,
+      171.7,
+      194.7,
+      212.1,
+      223.4,
+      228.3,
+      226.6,
+      218.3,
+      203.8,
+      183.4,
+      157.7,
+      127.4,
+      93.5,
+      56.9,
+      18.6,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      18.6,
+      56.9,
+      93.5,
+      127.4,
+      157.7,
+      183.4,
+      203.8,
+      218.3,
+      226.6,
+      228.3,
+      223.4,
+      212.1,
+      194.7,
+      171.7,
+      143.7,
+      111.5,
+      76.2,
+      38.7,
+      0.0
+    ],
+    "m_neg_kNm": [
+      -42.0,
+      -23.5,
+      -10.3,
+      -2.5,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      -1.4,
+      -8.6,
+      -22.0,
+      -41.4,
+      -66.9,
+      -98.6,
+      -136.4,
+      -180.3,
+      -230.3,
+      -286.4,
+      -230.3,
+      -180.3,
+      -136.4,
+      -98.6,
+      -66.9,
+      -41.4,
+      -22.0,
+      -8.6,
+      -1.4,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      -2.5,
+      -10.3,
+      -23.5,
+      -42.0
+    ],
+    "mr_pos_cont_kNm": 162.0,
+    "mr_pos_full_kNm": 306.0,
+    "mr_neg_base_kNm": -162.0,
+    "mr_neg_mid_kNm": -282.0,
+    "mr_neg_full_kNm": -376.0
+  },
+  "rebar_table": [
+    {
+      "id": "①",
+      "spec": "2C22",
+      "form": "底部通长直筋",
+      "count": 2,
+      "unit_len_m": 13.78,
+      "total_len_m": 27.56
+    },
+    {
+      "id": "②",
+      "spec": "2C22",
+      "form": "跨中弯起筋(对称)",
+      "count": 4,
+      "unit_len_m": 8.87,
+      "total_len_m": 35.49
+    },
+    {
+      "id": "③",
+      "spec": "2C22",
+      "form": "中支座第一排负筋",
+      "count": 2,
+      "unit_len_m": 4.6,
+      "total_len_m": 9.2
+    },
+    {
+      "id": "④",
+      "spec": "2C20",
+      "form": "中支座第二排负筋",
+      "count": 2,
+      "unit_len_m": 3.4,
+      "total_len_m": 6.8
+    },
+    {
+      "id": "⑤",
+      "spec": "2C14",
+      "form": "上部跨中架立筋",
+      "count": 4,
+      "unit_len_m": 4.95,
+      "total_len_m": 19.8
+    },
+    {
+      "id": "⑥",
+      "spec": "A8@100/200(2)",
+      "form": "双肢封闭箍筋",
+      "count": 82,
+      "unit_len_m": 1.88,
+      "total_len_m": 154.16
+    }
+  ]
+}

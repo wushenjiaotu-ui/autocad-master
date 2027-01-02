@@ -23,6 +23,8 @@
 | **老旧 Excel 表格保真 & Word OMML 计算书** | “整理这份老算量 Excel 不改原白底版式，并同步生成可编辑公式 Word 计算书” | `excel_template_guard`（去 `'??'` 乱码、防半截字行高）、`docx_math_helper`（Office/WPS 双通道原生 OMML）、`doc_table_qa audit-docx --pdf` |
 | **Revit 离线 C# 5 编译与一键挂载** | “写一段 Revit 2016 轴网柱梁建模脚本，离线编译 0 错误后挂到外部工具” | `revit2016_bridge.py`（调系统内置 `.NET 4 csc.exe` 免装 VS，编译验真后一键写 `.addin`） |
 
+![v4.1 钢筋混凝土两跨连续主梁配筋施工图样张（AutoCAD 2025 原生 1:1 矢量 PDF 导出 · FULL_PASS）](docs/rc_beam_showcase_v41.png)
+
 ![21m 简支梯形钢屋架施工图样张 v3（AutoCAD 原生矢量 PDF 导出）](docs/truss_showcase_v3.png)
 
 ---
@@ -234,6 +236,7 @@ autocad-master/
 ├── tests/                            # pytest 回归测试套件（数值基准、953 格表性质、门禁与实战复现）
 ├── examples/
 │   ├── revit2016_smoke_cmd.cs        # Revit 2016 纯 C# 5 烟雾编译与轴网命令模板
+│   ├── rc-beam-showcase/             # v4.1 钢筋混凝土两跨连续主梁全链路示例（弯矩包络 + 弯起筋单源同步 + FULL_PASS）
 │   ├── truss-showcase/               # 21m 简支梯形钢屋架全链路示例（含成图与 spec_v3.json）
 │   └── v41-audit-comparison/         # v4.1 三类实战前后对比可复现脚本、JSON 证据与蓝图源稿
 └── docs/
@@ -242,6 +245,7 @@ autocad-master/
     ├── v41_workflow_overview.png     # 确定性制图与双门禁质检架构图
     ├── v41_architecture_delta.png    # v4.0 → v4.1 架构增量对比图
     ├── v41_engineering_before_after.png # 三类真实工程痛点整改前后实测对照图
+    ├── rc_beam_showcase_v41.png      # v4.1 钢筋混凝土连续主梁 A3L 施工图样张（AutoCAD 2025 矢量导出）
     └── truss_showcase_v3.png         # 21m 梯形钢屋架 A3L 施工图样张
 ```
 

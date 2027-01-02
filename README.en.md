@@ -19,6 +19,8 @@ Once installed as a DSH plugin or Agent Skill, describe your engineering task di
 | **Legacy Excel Fidelity & Word OMML** | "Clean up this legacy static Excel workbook without breaking its white layout and build an editable OMML calculation book" | `excel_template_guard`, `docx_math_helper` (Office/WPS native OMML), `doc_table_qa audit-docx --pdf` |
 | **Revit Offline C# 5 Add-In** | "Write a Revit 2016 grid/column/beam command, compile-verify offline, and install it" | `revit2016_bridge.py` (built-in `.NET 4 csc.exe`, zero Visual Studio required) |
 
+![v4.1 Two-Span Continuous RC Main Beam A3L Drawing (AutoCAD 2025 Native 1:1 Vector PDF Export · FULL_PASS)](docs/rc_beam_showcase_v41.png)
+
 ![21m Steel Roof Truss A3L Drawing v3](docs/truss_showcase_v3.png)
 
 ## Highlights
